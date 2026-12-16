@@ -883,6 +883,87 @@ index 0000000..d5df28f
 +        System.out.println("START OK: waiting, cold, moving, warm, press, wheel, wrap, resume");
 +    }
 +}
+diff --git a/mmi/sim/tests/WarmupTest.java b/mmi/sim/tests/WarmupTest.java
+new file mode 100644
+index 0000000..be5191b
+--- /dev/null
++++ b/mmi/sim/tests/WarmupTest.java
+@@ -0,0 +1,75 @@
++package local.mibdash;
++
++import java.lang.reflect.Field;
++import java.lang.reflect.Method;
++
++public final class WarmupTest {
++    private static Screen screen;
++    private static Method parse, progress;
++    private static Field work;
++    private static int session;
++    private static void check(String values, int expected, String tint, boolean alert) throws Exception {
++        parse.invoke(null,"CMD1 src=warmup sid="+(++session)+" n=1 full=1 wup=100 "+values,"test");
++        int actual=(Integer)progress.invoke(null);
++        assert actual==expected : values+" expected "+expected+" got "+actual;
++        Field color=Screen.class.getDeclaredField(tint);
++        color.setAccessible(true);
++        int y=((int[])color.get(null))[0];
++        for(int page:new int[]{Screen.CAR_START,Screen.CAR_ENGINE}) {
++            screen.picture(Screen.ENGINE,page,true);
++            byte[] pixels=(byte[])work.get(screen);
++            int row=page==Screen.CAR_START?216:150;
++            int w=page==Screen.CAR_START?324:214;
++            if (alert) {
++                if (page==Screen.CAR_START) {
++                    assert (pixels[row*800+243]&255)==y;
++                } else {
++                    // TEMPS uses 235/255 alpha over the black background.
++                    int background=pixels[(row+1)*800+190]&255;
++                    int blended=background+(y-background)*235/255;
++                    assert (pixels[(row+2)*800+190]&255)==blended : values;
++                }
++                continue;
++            }
++            int fill=expected==Trip.NONE?0:(expected*w/100)&~1;
++            for(int k=0;k<w;k++){
++                boolean gap=false;
++                for(int j=1;j<=9;j++){
++                    int off=((w*j/10)&~1);
++                    if(k==off||k==off+1)gap=true;
++                }
++                if(gap)continue;
++                int px=pixels[row*800+242+k]&255;
++                assert (px==y)==(k<fill) : values+" page "+page+" x "+k+" Y="+px;
++            }
++        }
++    }
++    public static void main(String[] args) throws Exception {
++        Settings.set(Settings.SKIN,2);
++        screen=Screen.load();
++        parse=Obd.class.getDeclaredMethod("parse",String.class,String.class);
++        parse.setAccessible(true);
++        progress=Screen.class.getDeclaredMethod("warmupPct");
++        progress.setAccessible(true);
++        work=Screen.class.getDeclaredField("work");
++        work.setAccessible(true);
++        String ready="oil=80 cool=80 gbx=50 diff=35 ";
++        check("oil=-8 cool=-3 gbx=-1 diff=-4 rpm=850",0,"B_ICE",false);
++        check("oil=40 cool=40 gbx=25 diff=18 rpm=850",50,"B_ICE",false);
++        check("oil=45 cool=62 gbx=34 diff=15 rpm=850",61,"B_ICE",false);
++        check("oil=40 cool=80 gbx=50 diff=35 rpm=850",80,"B_ICE",false);
++        check("oil=80 cool=40 gbx=50 diff=35 rpm=850",87,"B_ICE",false);
++        check("oil=80 cool=80 gbx=25 diff=35 rpm=850",90,"B_ICE",false);
++        check("oil=80 cool=80 gbx=50 diff=10 rpm=850",89,"B_ICE",false);
++        check("oil=80 cool=80 gbx=49 diff=35 rpm=850",99,"B_ICE",false);
++        check(ready+"rpm=850",100,"B_TEAL",false);
++        check("oil=80 cool=80 gbx=50 rpm=850",85,"C_DIM",false);
++        check("oil=80 cool=80 gbx=50@22001 diff=35 rpm=850",80,"C_DIM",false);
++        check(ready+"rpm=0",100,"C_DIM",false);
++        check(ready+"rpm=-",100,"C_DIM",false);
++        check(ready+"rpm=850 iat=55",100,"C_AMBER",true);
++        check("oil=80 cool=80 gbx=107 diff=35 rpm=850",100,"C_BAD",true);
++        check("disc=1",Trip.NONE,"C_DIM",false);
++        System.out.println("WARMUP OK: START and TEMPS pixels, 16 scenarios, data gaps, shutdown and alert priority");
++    }
++}
 diff --git a/mmi/src/local/mibdash/Car.java b/mmi/src/local/mibdash/Car.java
 index b342b1e..fe1e510 100644
 --- a/mmi/src/local/mibdash/Car.java
@@ -1910,7 +1991,7 @@ index 1b4a346..ff2f87a 100644
          synchronized (L) {
              return packets;
 diff --git a/mmi/src/local/mibdash/Screen.java b/mmi/src/local/mibdash/Screen.java
-index b182ba7..4d1e428 100644
+index b182ba7..c07e13a 100644
 --- a/mmi/src/local/mibdash/Screen.java
 +++ b/mmi/src/local/mibdash/Screen.java
 @@ -12,7 +12,7 @@ import java.util.zip.GZIPInputStream;
@@ -2153,7 +2234,7 @@ index b182ba7..4d1e428 100644
          }
      }
  
-@@ -830,82 +853,679 @@ final class Screen {
+@@ -830,82 +853,699 @@ final class Screen {
          left(open.toString(), F_TITLE, x, 186, acc);
      }
  
@@ -2212,25 +2293,13 @@ index b182ba7..4d1e428 100644
 -            int cx = x + TILE_W / 2;
 -            if (i > 0) {
 -                centre(t(T_OIL + i), F_LABEL, cx, 64, C_DIM);   // tile 0: label with its value
--            }
--            centre(t(T_DEGC), F_UNIT, cx, 152, C_DIM);
--        }
--        panel(TILE_X0, 182, TILE_X0 + 3 * TILE_W + 2 * TILE_GAP, 232, false, false);
--        int[] lab = {T_BOOST, T_RPM, airPair() ? T_IAT_STRIP : T_AIR_STRIP, T_VOLT};   // rc4: one or two air temperatures
--        for (int i = 0; i < 4; i++) {
--            centre(t(lab[i]), F_SMALL, STRIP4[i], 186, C_DIM);
--            if (i > 0) {
--                rect((STRIP4[i - 1] + STRIP4[i]) / 2, 190, 1, 37, C_SEP, 255);
--            }
 +    static void resetThermalLatch() {
 +        telemetryEpoch++;
 +        for (int i = 0; i < thermalLatch.length; i++) {
 +            thermalLatch[i] = 0;
-         }
-     }
- 
--    /* Column centres of the engine strip (boost, rpm, speed, voltage). */
--    private static final int[] STRIP4 = {222, 340, 458, 576};
++        }
++    }
++
 +    private static int[] thermalZoneColor(int slot, int v, int coldBelow, int warnAbove, int critAbove) {
 +        if (v == Integer.MIN_VALUE) {
 +            thermalLatch[slot] = 0;
@@ -2251,30 +2320,13 @@ index b182ba7..4d1e428 100644
 +        }
 +        return C_GOOD;
 +    }
- 
--    private void engineValues() {
--        int n = tiles();
--        for (int i = 0; i < n; i++) {
--            int cx = tileX(i, n) + TILE_W / 2;
--            int v = Obd.get(Obd.OIL + i);
--            if (i == 0) {
--                centre(t(T_OIL), F_LABEL, cx, 64, C_DIM);   // rc1: always oil (intake air has its own place)
--            }
--            centre(number(v), F_BIG, cx, 80, C_TEXT);
++
 +    private static int boostHundredths() {
 +        int bc = Obd.get(Obd.BSTC);
 +        if (bc != Integer.MIN_VALUE) {
 +            return bc;
-         }
-         int b = Obd.get(Obd.BST);
--        String boost;
--        if (b == Integer.MIN_VALUE) {
--            boost = "--";
--        } else {
--            int a = b < 0 ? -b : b;
--            StringBuffer s = new StringBuffer(8);
--            if (b < 0) {
--                s.append('-');
++        }
++        int b = Obd.get(Obd.BST);
 +        return b == Integer.MIN_VALUE ? Integer.MIN_VALUE : b * 10;
 +    }
 +
@@ -2382,10 +2434,10 @@ index b182ba7..4d1e428 100644
 +    /* Fixed-denominator (100) warmup progress across all 4 mandatory thermal nodes.
 +     * Never inflates to 100% when a cold/missing sensor drops out; ignores external wup override. */
 +    private static int warmupPct() {
-+        int oil = Obd.get(Obd.OIL);
-+        int cool = Obd.get(Obd.COOL);
-+        int gbx = Obd.get(Obd.GBX);
-+        int diff = Obd.get(Obd.DIFF);
++        return warmupPct(Obd.get(Obd.OIL),Obd.get(Obd.COOL),Obd.get(Obd.GBX),Obd.get(Obd.DIFF));
++    }
++
++    private static int warmupPct(int oil, int cool, int gbx, int diff) {
 +        if (oil == Integer.MIN_VALUE && cool == Integer.MIN_VALUE
 +                && gbx == Integer.MIN_VALUE && diff == Integer.MIN_VALUE) {
 +            return Integer.MIN_VALUE;
@@ -2505,17 +2557,14 @@ index b182ba7..4d1e428 100644
 +            if (lim1.length() > 0) {
 +                right(lim1, F_SMALL, x1 - 14, 161, C_DIM);
              }
--            s.append(a / 10).append('.').append(a % 10);
--            boost = s.toString();
+-            centre(t(T_DEGC), F_UNIT, cx, 152, C_DIM);
 -        }
--        centre(boost, F_MID, STRIP4[0], 200, C_TEXT);
--        centre(number(Obd.get(Obd.RPM)), F_MID, STRIP4[1], 200, C_TEXT);
--        // rc3: two air temperatures in one cell: before / after the intercooler
--        // (F_MID has digits only: two numbers, the slash in the label font)
--        if (airPair()) {
--            centre(number(Obd.get(Obd.IAT)), F_MID, STRIP4[2] - 30, 200, C_TEXT);
--            centre("/", F_LABEL, STRIP4[2], 206, C_DIM);
--            centre(number(Obd.get(Obd.IAT2)), F_MID, STRIP4[2] + 30, 200, C_TEXT);
+-        panel(TILE_X0, 182, TILE_X0 + 3 * TILE_W + 2 * TILE_GAP, 232, false, false);
+-        int[] lab = {T_BOOST, T_RPM, airPair() ? T_IAT_STRIP : T_AIR_STRIP, T_VOLT};   // rc4: one or two air temperatures
+-        for (int i = 0; i < 4; i++) {
+-            centre(t(lab[i]), F_SMALL, STRIP4[i], 186, C_DIM);
+-            if (i > 0) {
+-                rect((STRIP4[i - 1] + STRIP4[i]) / 2, 190, 1, 37, C_SEP, 255);
 +            return;
 +        }
 +        int[] col = pct >= 100 ? C_GOOD : pct >= 35 ? C_AMBER : C_COLD;
@@ -2584,11 +2633,13 @@ index b182ba7..4d1e428 100644
 +                    rect(dx,y+3+j*2,5,2,ink,255);
 +                    rect(dx+7,y+3+j*2,2,2,ink,255);
 +                }
-+            }
+             }
 +            centre(label,F_LABEL,x,y,i==pos ? B_WHITE : B_IDLE);
-+        }
-+    }
-+
+         }
+     }
+ 
+-    /* Column centres of the engine strip (boost, rpm, speed, voltage). */
+-    private static final int[] STRIP4 = {222, 340, 458, 576};
 +    private void blackInfo(String fallback, boolean live) {
 +        int speed = live ? Obd.get(Obd.SPD) : Trip.NONE;
 +        if (speed>=0) left(join(number(speed)," km/h"),F_TITLE,171,14,B_WHITE);
@@ -2600,7 +2651,16 @@ index b182ba7..4d1e428 100644
 +        else if (warn!=null) right(warn,F_TITLE,629,14,C_AMBER);
 +        else if (fallback!=null) right(fallback,F_TITLE,629,14,C_TITLE);
 +    }
-+
+ 
+-    private void engineValues() {
+-        int n = tiles();
+-        for (int i = 0; i < n; i++) {
+-            int cx = tileX(i, n) + TILE_W / 2;
+-            int v = Obd.get(Obd.OIL + i);
+-            if (i == 0) {
+-                centre(t(T_OIL), F_LABEL, cx, 64, C_DIM);   // rc1: always oil (intake air has its own place)
+-            }
+-            centre(number(v), F_BIG, cx, 80, C_TEXT);
 +    private int[] blackValue(int v, int[] tint) {
 +        return v==Trip.NONE ? B_IDLE : tint==C_GOOD ? B_WHITE : tint;
 +    }
@@ -2613,11 +2673,21 @@ index b182ba7..4d1e428 100644
 +    }
 +
 +    private void blackStartRow(int row, String label, int v, int goal, int[] color) {
-+        int y=119+29*row;
++        int y=96+25*row;
 +        left(label,F_LABEL,172,y+5,C_TITLE);
 +        smallBar(286,(y+10)&~1,212,v==Trip.NONE ? 0 : nodePct(v,0,goal),color==C_GOOD ? B_TEAL : color);
 +        right(number(v),F_MID,551,y,blackValue(v,color));
 +        right(join(join("/ ",number(goal))," °C"),F_VALUE,628,y+5,C_DIM);
++    }
++
++    // START uses a full-width summary. TEMPS also reserves space for the state.
++    private void warmupMeter(boolean summary,int pct,int[] color) {
++        int y=summary?216:150;
++        int w=summary?324:214;
++        String digits=pct==Trip.NONE ? "--" : join(number(pct),"%");
++        left("WARMUP",F_LABEL,172,y-4,C_DIM);
++        smallBar(242,y,w,pct==Trip.NONE?0:pct,color);
++        right(digits,F_TITLE,summary?628:516,y-6,blackValue(pct,color));
 +    }
 +
 +    private void blackWarmup(boolean live) {
@@ -2633,12 +2703,13 @@ index b182ba7..4d1e428 100644
 +            rect(532,152,96,2,alert,235);
 +            centre(lang()==1?"CHECK INSTRUMENT CLUSTER":"SPRAWDŹ WSKAŹNIKI", F_LABEL,400,146,alert);
 +            return;
-+        }
+         }
+-        int b = Obd.get(Obd.BST);
+-        String boost;
+-        if (b == Integer.MIN_VALUE) {
+-            boost = "--";
 +        int[] c = !live || rpm<300 || !complete ? C_DIM : pct==100 ? B_TEAL : B_ICE;
-+        String digits=pct==Trip.NONE ? "--" : join(number(pct),"%");
-+        left("WARMUP",F_LABEL,172,146,C_DIM);
-+        smallBar(242,150,214,pct==Trip.NONE ? 0:pct,c);
-+        right(digits,F_TITLE,516,144,blackValue(pct,c));
++        warmupMeter(false,pct,c);
 +        right(state,F_LABEL,628,146,c);
 +    }
 +
@@ -2650,19 +2721,21 @@ index b182ba7..4d1e428 100644
 +    private void startBase() {
 +        if (black()) {
 +            blackHeader("START",CAR_START);
-+            rect(170,110,460,1,B_RULE,255);
++            rect(170,92,460,1,B_RULE,255);
++            rect(170,200,460,1,B_RULE,255);
 +            return;
 +        }
 +        centre("START", F_TITLE, 400, 14, C_TITLE);
 +        rect(392, 41, 16, 2, accent(), 255);
-+        panel(TILE_X0, 54, 637, 118, true, false);
-+        panel(TILE_X0, 124, 637, 232, false, false);
++        panel(TILE_X0, 48, 637, 94, true, false);
++        panel(TILE_X0, 98, 637, 232, false, false);
++        rect(174,200,452,1,C_SEP,255);
 +        centre(lang() == 1 ? "click or turn: HIGHWAY   ·   hold: map"
 +                           : "klik lub obrót: TRASA   ·   przytrzymaj: mapa", F_HINT, 400, HINT_Y, C_HINT);
 +    }
 +
 +    private void startRow(int row, String label, int value, int target, int slot, int warn, int crit) {
-+        int y = 131 + 25 * row;
++        int y = 102 + 24 * row;
 +        int[] color = thermalZoneColor(slot, value, target, warn, crit);
 +        if (black()) {
 +            blackStartRow(row,label,value,target,color);
@@ -2686,6 +2759,7 @@ index b182ba7..4d1e428 100644
 +        int diff = live ? Obd.get(Obd.DIFF) : Trip.NONE;
 +        int rpm = live ? Obd.get(Obd.RPM) : Trip.NONE;
 +        int air = live ? iatMaxValue() : Trip.NONE;
++        int pct = warmupPct(oil,cool,gbx,diff);
 +        boolean en = lang() == 1;
 +        String crit = live ? critReason() : null;
 +        String warn = live ? warnReason() : null;
@@ -2711,12 +2785,27 @@ index b182ba7..4d1e428 100644
 +            title = en ? "WAITING FOR DATA" : "OCZEKIWANIE NA DANE";
 +            note = en ? "Engine temperature unavailable" : "Brak temperatury silnika";
 +            color = C_DIM;
-+        } else if (oil >= 80 && cool >= 80 && gbx >= GBX_BLUE && diff >= 35) {
++        } else if (pct == 100) {
 +            title = en ? "WARMED UP" : "ROZGRZANY";
 +            note = en ? "All four temperature targets reached" : "Osiągnięto cztery progi temperatury";
 +            color = C_GOOD;
          } else {
--            centre(number(Obd.get(Obd.IAT)), F_MID, STRIP4[2], 200, C_TEXT);
+-            int a = b < 0 ? -b : b;
+-            StringBuffer s = new StringBuffer(8);
+-            if (b < 0) {
+-                s.append('-');
+-            }
+-            s.append(a / 10).append('.').append(a % 10);
+-            boost = s.toString();
+-        }
+-        centre(boost, F_MID, STRIP4[0], 200, C_TEXT);
+-        centre(number(Obd.get(Obd.RPM)), F_MID, STRIP4[1], 200, C_TEXT);
+-        // rc3: two air temperatures in one cell: before / after the intercooler
+-        // (F_MID has digits only: two numbers, the slash in the label font)
+-        if (airPair()) {
+-            centre(number(Obd.get(Obd.IAT)), F_MID, STRIP4[2] - 30, 200, C_TEXT);
+-            centre("/", F_LABEL, STRIP4[2], 206, C_DIM);
+-            centre(number(Obd.get(Obd.IAT2)), F_MID, STRIP4[2] + 30, 200, C_TEXT);
 +            title = en ? "DRIVE GENTLY" : "JEDŹ ŁAGODNIE";
 +            note = en ? "Low revs   ·   Light throttle" : "Niskie obroty   ·   Małe obciążenie";
 +            if (gbx == Trip.NONE || diff == Trip.NONE)
@@ -2726,12 +2815,26 @@ index b182ba7..4d1e428 100644
 +        int speed = live ? Obd.get(Obd.SPD) : Trip.NONE;
 +        if (speed>=0) left(join(number(speed), " km/h"), F_TITLE, 170, 14, C_DIM);
 +        if (air != Trip.NONE) right(join(join("IAT  ", number(air)), " °C"), F_TITLE, 630, 14, C_DIM);
-+        centre(title, F_HEAD, 400, black()?49:59, color);
-+        centre(note, F_VALUE, 400, black()?84:93, C_DIM);
++        centre(title, F_HEAD, 400, black()?43:46, color);
++        centre(note, F_VALUE, 400, black()?73:75, C_DIM);
 +        startRow(0, t(T_OIL), oil, 80, 0, 110, 118);
 +        startRow(1, t(T_COOL), cool, 80, 1, 100, 108);
 +        startRow(2, "S-TRONIC", gbx, GBX_BLUE, 2, GBX_AMBER, GBX_HOT);
 +        startRow(3, "SPORTDIFF", diff, 35, 3, 90, 105);
++        boolean complete=oil!=Trip.NONE && cool!=Trip.NONE && gbx!=Trip.NONE && diff!=Trip.NONE;
++        if (crit!=null || warn!=null) {
++            // An active alert takes precedence over a 100% indication.
++            left("WARMUP",F_LABEL,172,212,C_DIM);
++            right(crit!=null?"ALERT":"WARN",F_TITLE,628,210,color);
++            rect(242,216,324,6,color,255);
+         } else {
+-            centre(number(Obd.get(Obd.IAT)), F_MID, STRIP4[2], 200, C_TEXT);
++            int[] tint=!live || rpm<300 || !complete ? C_DIM : pct==100 ? B_TEAL : B_ICE;
++            warmupMeter(true,pct,tint);
+         }
+-        int u = Obd.get(Obd.VOLT);
+-        centre(u == Integer.MIN_VALUE ? "--" : tenthsOf(u, 10), F_MID, STRIP4[3], 200,
+-            u != Integer.MIN_VALUE && (u < 1200 || u > 1500) ? C_AMBER : C_TEXT);
 +    }
 +
 +    private static final int[] STRIP4 = {222, 340, 458, 576};
@@ -2777,10 +2880,7 @@ index b182ba7..4d1e428 100644
 +        if (value==Trip.NONE) {
 +            centre("--",F_BIG2,cx,84,C_DIM);
 +            return;
-         }
--        int u = Obd.get(Obd.VOLT);
--        centre(u == Integer.MIN_VALUE ? "--" : tenthsOf(u, 10), F_MID, STRIP4[3], 200,
--            u != Integer.MIN_VALUE && (u < 1200 || u > 1500) ? C_AMBER : C_TEXT);
++        }
 +        String unit=t(T_DEGC);
 +        int f=width(digits,F_BIG2)+width(unit,F_VALUE)+3<=107 ? F_BIG2 : F_HEAD;
 +        int x=cx-(width(digits,f)+width(unit,F_VALUE)+3)/2;
@@ -2892,7 +2992,7 @@ index b182ba7..4d1e428 100644
      }
  
      /* DPF page: soot calculated / measured (manufacturer data, later), the
-@@ -1045,7 +1665,7 @@ final class Screen {
+@@ -1045,7 +1685,7 @@ final class Screen {
                  left(lines[i], F_VALUE, x, 124 + i * 18, C_DIM);
              }
          }
@@ -2901,7 +3001,7 @@ index b182ba7..4d1e428 100644
      }
  
      private void warnValues(int arg) {
-@@ -1076,97 +1696,245 @@ final class Screen {
+@@ -1076,97 +1716,245 @@ final class Screen {
          }
      }
  
@@ -3169,8 +3269,10 @@ index b182ba7..4d1e428 100644
 -        }
 +    private static int[] airPressureColor(int v) {
 +        return v==Trip.NONE ? C_DIM : v<=100 ? C_BAD : v<=110 ? C_AMBER : C_TEXT;
-+    }
-+
+     }
+ 
+-    private String degrees(int v) {
+-        return v == Trip.NONE ? "--" : join(String.valueOf(v), " °C");
 +    // Reserve a fixed slot for each reading, including when its own TTL expires.
 +    private void roadReading(int x, String label, String digits, String unit, int[] color) {
 +        boolean missing="--".equals(digits);
@@ -3190,10 +3292,8 @@ index b182ba7..4d1e428 100644
 +        roadReading(240,"AIR TANK",tenths(tank),"bar",airPressureColor(tank));
 +        roadReading(400,"COMPR",number(comp),t(T_DEGC),thermalZoneColor(5,comp,Trip.NONE,85,105));
 +        roadReading(560,"VOLT",volt==Trip.NONE?"--":tenthsOf(volt,10),"V",voltageColor(volt));
-     }
- 
--    private String degrees(int v) {
--        return v == Trip.NONE ? "--" : join(String.valueOf(v), " °C");
++    }
++
 +    private void statsValues() {
 +        boolean live = Obd.linkAlive();
 +        int speed = live ? Obd.get(Obd.SPD) : Trip.NONE;
@@ -3228,7 +3328,7 @@ index b182ba7..4d1e428 100644
      }
  
      private static String join(String a, String b) {
-@@ -1344,7 +2112,7 @@ final class Screen {
+@@ -1344,7 +2132,7 @@ final class Screen {
                  centre(below, F_SMALL, cx, 214, bc);
              }
          }
@@ -3237,7 +3337,7 @@ index b182ba7..4d1e428 100644
      }
  
      /* ------------------------------------------------------ fault codes */
-@@ -1839,7 +2607,7 @@ final class Screen {
+@@ -1839,7 +2627,7 @@ final class Screen {
          centre(String.valueOf(numbers[1]), F_MID, 566, 130, C_TEXT);
          centre(String.valueOf(numbers[2]), F_MID, 566, 180, C_TEXT);
          if (st == Game.RUNNING) {
@@ -3246,7 +3346,7 @@ index b182ba7..4d1e428 100644
              return;
          }
          boolean drive = Menu.driving();
-@@ -1854,14 +2622,14 @@ final class Screen {
+@@ -1854,14 +2642,14 @@ final class Screen {
              if (drive) {
                  centre(t(T_DRIVE), F_TITLE, pcx, py0 + 12, C_AMBER);
                  centre(t(T_DRIVE2), F_SMALL, pcx, py0 + 44, C_DIM);

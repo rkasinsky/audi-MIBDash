@@ -62,6 +62,19 @@ SPORT also requests Mode 01 PID 34 separately when the primary data and due seco
 
 Two consecutive failures of a grouped request trigger a 15-second fallback to individual queries. Count unique sample times when measuring performance. Packet count and display animation rate can both exceed the sensor update rate.
 
+## Warm-up indicator
+
+START and TEMPS use the same weighted sum. Each contribution is scaled linearly from 0 °C to its target, capped at 100% and rounded down to a whole percent. The weighted result is rounded down again.
+
+| Signal | Target | Weight |
+| --- | ---: | ---: |
+| Engine oil | 80 °C | 40% |
+| Coolant | 80 °C | 25% |
+| S tronic fluid | 50 °C | 20% |
+| Sport differential | 35 °C | 15% |
+
+A missing reading contributes zero without redistributing its weight. If all four are missing there is no percentage. A global warning or critical alert takes priority. A grey percentage with the engine off or RPM unavailable does not indicate readiness. Amber ATF is a local temperature indication, so it can coexist with 100% warm-up. The percentage only describes warm-up progress.
+
 ## TEMPS calculations on the MMI
 
 The lower row pairs the two intake banks with ATF change and the sport differential. The ESP sends the higher of the two valid differential temperatures, or the one available value. If neither sensor reports, the last reading expires.

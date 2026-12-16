@@ -24,7 +24,7 @@ This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 
 
 | View | What you see |
 | --- | --- |
-| [**START**](docs/screens/start.png) | Warm-up progress for the engine, transmission and sport differential |
+| [**START**](docs/screens/start.png) | Four temperature rows and a combined warm-up meter below them |
 | [**HIGHWAY**](docs/screens/highway.png) | Current and average consumption, air reservoir pressure, compressor temperature, voltage and four temperatures |
 | [**SPORT**](docs/screens/sport.png) | Worst ignition correction, boost and measured lambda above four temperatures |
 | [**TEMPS**](docs/screens/engine.png) | Engine oil and coolant beside S tronic fluid (ATF) and controller (TCU) temperatures, with intake banks, one-minute ATF change and the warmer sport differential reading below |

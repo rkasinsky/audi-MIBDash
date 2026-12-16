@@ -6,6 +6,7 @@ The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is v
 
 ## Unreleased · 1.5.4 candidate / ESP32-C3 1.3.8
 
+- START shows the combined warm-up meter below the four temperature rows. TEMPS retains its meter.
 - SPORT combines worst ignition retard, boost and measured lambda. All four temperature fields follow the HIGHWAY ordering.
 - TEMPS groups engine oil and coolant on the left, transmission fluid and controller temperatures on the right. The lower row shows both intake banks, the signed ATF change over the latest minute and the warmer of the two sport differential readings.
 - HIGHWAY places reservoir pressure, air compressor temperature (COMPR) and voltage below the consumption scale.
