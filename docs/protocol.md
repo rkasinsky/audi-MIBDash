@@ -31,7 +31,7 @@ sequenceDiagram
 The following packets are synthetic examples. Each line represents one datagram.
 
 ```text
-CMD1 sid=10 n=1 src=esp32c3-demo full=1 menu=on rpm=2200 spd=100 oil=91 bstc=32 fuel=86
+CMD1 sid=10 n=1 src=esp32c3-demo full=1 menu=on rpm=2200 spd=100 oil=91 bstc=32 fuel=86 lam=985
 CMD1 sid=10 n=2 src=esp32c3-demo rpm=2210 oil=91@850 iat=-
 TRIP1 id=5 src=esp32c3-demo sid=10 dist=50000 time=2100 fuel=5100
 PORT 49162
@@ -56,6 +56,8 @@ Values are target periods in milliseconds. The fast request groups RPM, manifold
 | STAGE 2 / AIR | 4 | 500 | 2800 | 900 | 9000 | 8000 | 8000 |
 | START | 5 | 900 | 2300 | 1700 | 5500 | 7500 | 18000 |
 
+SPORT also requests Mode 01 PID 34 separately when the primary data and due secondary work allow it. The nominal interval is 1 s with 5 s retry delay after a failure. Single-query fallback omits this optional channel. Never infer mixture safety from a single sensor or a stale sample. The dial spans 0.50 to 1.50 with 1.00 at the centre. The number can still display 2.00 during overrun.
+
 Two consecutive failures of a grouped request trigger a 15-second fallback to individual queries. Count unique sample times when measuring performance. Packet count and display animation rate can both exceed the sensor update rate.
 
 ## Live values
@@ -63,6 +65,7 @@ Two consecutive failures of a grouped request trigger a 15-second fallback to in
 | Keys | Wire units | Bridge expiry |
 | --- | --- | ---: |
 | `rpm`, `spd` | rpm, km/h | 3 s |
+| `lam` | measured lambda × 1000, sensor 1 | 3 s |
 | `bst`, `bstc` | 0.1 bar, 0.01 bar | 3 s |
 | `rail`, `knk` | bar, 0.1° | 4 s |
 | `iat`, `iat2`, `fuel` | °C, °C, 0.1 L/h | 8 s |

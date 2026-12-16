@@ -37,6 +37,7 @@ enum SignalIdx : uint8_t {
   SIG_AIRP,
   SIG_AIRT,
   SIG_RAIL,
+  SIG_LAMBDA,
   SIG_COUNT
 };
 
@@ -62,6 +63,7 @@ static constexpr SignalSpec SIGNAL_SPECS[SIG_COUNT] = {
     {"airp", 40000},  // tenths of bar (round)
     {"airt", 50000},  // degC (floor)
     {"rail", 4000},   // bar (round)
+    {"lam", 3000},    // wideband sensor 1, lambda x 1000
 };
 
 static inline void appendFmt(char* buf, size_t cap, size_t& pos, const char* fmt, ...) {
@@ -321,6 +323,15 @@ static inline bool decodeMode01Baro(const char* raw, float& kpaOut) {
   return true;
 }
 
+// SAE J1979 Mode 01 PID 34, sensor 1. AB is measured lambda,
+// CD is the current. Require the complete reply, never use commanded PID 44.
+static inline bool decodeLambdaMilli(const char* raw, int32_t& milli) {
+  uint8_t bytes[16];
+  if (parseHexBytes(raw, "4134", bytes, sizeof(bytes)) != 6) return false;
+  milli = (static_cast<int32_t>(readU16(bytes, 2)) * 1000 + 16384) / 32768;
+  return milli > 0 && milli <= 2000;
+}
+
 static inline bool decodeMode01VoltageCentiV(const char* raw, int32_t& centiVOut) {
   uint8_t b[16];
   if (parseHexBytes(raw, "4142", b, sizeof(b)) < 4) return false;
@@ -456,6 +467,14 @@ class MibBridge {
     ch_[idx].invalidated = false;
     ch_[idx].value = val;
     ch_[idx].seenMs = nowMs;
+  }
+
+  void invalidateLambda() {
+    if (ch_[SIG_LAMBDA].active) {
+      ch_[SIG_LAMBDA].active = false;
+      ch_[SIG_LAMBDA].fresh = false;
+      ch_[SIG_LAMBDA].invalidated = true;
+    }
   }
 
   void noteRpmMax(int32_t rpm) {

@@ -61,7 +61,7 @@
 #include "portal_status.h"
 #include "portal_page.h"
 
-static constexpr const char* FW_VERSION = "1.3.7-esp32c3";
+static constexpr const char* FW_VERSION = "1.3.8-esp32c3";
 
 // ESP32-C3 Super Mini pins
 static constexpr int PIN_LED = 8;   // On-board blue LED (active LOW)
@@ -148,6 +148,7 @@ enum PollSlot : uint8_t {
   POLL_FUEL,
   POLL_OIL,
   POLL_KNOCK,
+  POLL_LAMBDA,
   POLL_TCU,
   POLL_DIFF,
   POLL_AIR,
@@ -1123,6 +1124,21 @@ static void groupFallback(const char* name) {
   Serial.printf("[PAGE] %s failed, single queries for 15s\n",name);
 }
 
+// Query only while SPORT owns the page lease. A missing optional PID
+// does not put the known-good grouped engine requests into fallback.
+static void pollLambda(uint32_t gen, uint32_t start, uint32_t budgetMs) {
+  char reply[96] = {};
+  int32_t milli = 0;
+  if (exchangeCmd("0134", reply, sizeof(reply), gen, budgetMs) &&
+      crec::decodeLambdaMilli(reply, milli) && isBleGenLive(gen)) {
+    gBridge.setSample(crec::SIG_LAMBDA, milli, millis());
+    schedulePoll(POLL_LAMBDA, start, 1000U);
+  } else {
+    gBridge.invalidateLambda();
+    schedulePoll(POLL_LAMBDA, millis(), 5000U);
+  }
+}
+
 // One group per turn. Return to the Wi-Fi and button handlers between groups.
 // Never start the next request with a secondary ECU header still selected.
 static bool groupTick(uint32_t gen) {
@@ -1130,6 +1146,7 @@ static bool groupTick(uint32_t gen) {
   const crec::Page page=gPageLease.active(start);
   const crec::Profile& profile=crec::PROFILES[page];
   if (gPage!=page) {
+    if (page!=crec::SPORT) gBridge.invalidateLambda();
     gPage=page;
     gMotionClock = {};
     gTemperatureClock = {};
@@ -1154,7 +1171,8 @@ static bool groupTick(uint32_t gen) {
   bool temperatures = gTemperatureClock.due(start);
   // A very slow adapter must still return temperatures and knock corrections.
   bool auxiliary = gTemperatureClock.remaining(start)>700U && pollDue(POLL_AUX,start) && slowDue(start);
-  bool backgroundDue = temperatures || pollDue(POLL_KNOCK,start) || pollDue(POLL_BARO,start) || auxiliary;
+  bool lambdaDue = page==crec::SPORT && pollDue(POLL_LAMBDA,start);
+  bool backgroundDue = lambdaDue || temperatures || pollDue(POLL_KNOCK,start) || pollDue(POLL_BARO,start) || auxiliary;
   if (motion && (!gLastWasMotion || !backgroundDue)) {
     gMotionClock.start(start,profile.fast);
     gLastWasMotion=true;
@@ -1213,6 +1231,8 @@ static bool groupTick(uint32_t gen) {
     pollSecondary(gen,start+TICK_BUDGET_MS,&profile);
     schedulePoll(POLL_AUX,millis(),800U);
     return true;
+  } else if (lambdaDue) {
+    pollLambda(gen,start,ELM_TIMEOUT_MS);
   }
   flushMmiFrames(gen);
   return true;
@@ -1240,6 +1260,8 @@ static void pollCarTick() {
   }
 
   if (groupTick(gen)) return;
+  // Leave the single-query fallback budget for essential signals. Any
+  // previous lambda value expires on both ends without being refreshed.
   // Each slow ECU gets a separate tick. Refresh motion first and transmit
   // immediately so the following address changes cannot delay its delivery.
   const bool slow = gSlowPending;

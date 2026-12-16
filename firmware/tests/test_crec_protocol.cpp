@@ -358,6 +358,29 @@ static void testPortalPassword() {
   std::printf("testPortalPassword: OK\n");
 }
 
+static void testLambda() {
+  int32_t v=0;
+  assert(decodeLambdaMilli("413480008000",v) && v==1000);
+  assert(decodeLambdaMilli("41 34 60 00 77 55",v) && v==750);
+  assert(decodeLambdaMilli("4134FFFF8000",v) && v==2000);
+  assert(!decodeLambdaMilli("413400008000",v));
+  assert(!decodeLambdaMilli("41348000",v));
+  assert(!decodeLambdaMilli("414480008000",v));
+  assert(!decodeLambdaMilli("413480008000AB",v));
+  assert(!decodeLambdaMilli("413480008000\r413460008000",v));
+  MibBridge b;
+  b.begin(WIRE_SID_BASE+1,TRIP_ID_BASE+1,"1.3.8-esp32c3");
+  char pkt[384];
+  b.setSample(SIG_LAMBDA,874,1000);
+  assert(b.buildCmd1(1000,pkt,sizeof(pkt)) && std::strstr(pkt," lam=874"));
+  assert(b.buildCmd1(3100,pkt,sizeof(pkt)) && std::strstr(pkt," lam=874@2100"));
+  assert(b.buildCmd1(4001,pkt,sizeof(pkt)) && std::strstr(pkt," lam=-"));
+  b.setSample(SIG_LAMBDA,985,5000);
+  b.invalidateLambda();
+  assert(b.buildCmd1(5001,pkt,sizeof(pkt)) && std::strstr(pkt," lam=-"));
+  std::puts("testLambda: OK");
+}
+
 static void testSportUpdates() {
   MotionSample m = {};
   const char* raw="014\r0:62F40C0AF220\r1:2A0147F4230276\r2:F40D00204C0071";
@@ -407,6 +430,7 @@ static void testSportUpdates() {
 }
 
 int main() {
+  testLambda();
   testSportUpdates();
   testAtReplyValidation();
   testIsoTpHexParser();
