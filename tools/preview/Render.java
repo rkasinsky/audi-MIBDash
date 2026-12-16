@@ -22,8 +22,8 @@ public final class Render {
         String[] frames = {
             "spd=0 rpm=950 oil=42 cool=56 gbx=31 diff=21 iat=21 iat2=22 fuel=15 volt=1430",
             DRIVE, DRIVE,
-            "spd=86 rpm=4080 bstc=72 fuel=264 oil=97 cool=93 gbx=78 iat=34 iat2=36" +
-                " diff=48 rail=128 volt=1400 knk=0 airp=121 airt=38",
+            "spd=86 rpm=4080 bstc=72 fuel=264 oil=97 cool=93 gbx=101 iat=34 iat2=36" +
+                " diff=48 rail=128 volt=1400 knk=-18 lam=854 airp=121 airt=38",
             "spd=94 rpm=3200 bstc=36 fuel=160 oil=96 cool=91 gbx=76 iat=33 iat2=34" +
                 " diff=48 rail=116 volt=1410 knk=-8 airp=121 airt=38"
         };

@@ -4,19 +4,19 @@
 
 **Live telemetry on the factory Audi A6 / A7 C7.5 cluster**
 
-<a href="CHANGELOG.md"><img src="docs/art/mmi.svg" alt="MMI patch 1.5.3"></a> <a href="firmware/audi_crec_esp32c3/"><img src="docs/art/esp.svg" alt="ESP32 firmware 1.3.7"></a> <a href="LICENSE.md"><img src="docs/art/terms.svg" alt="Separate component licenses"></a>
+<a href="CHANGELOG.md"><img src="docs/art/mmi.svg" alt="MMI patch 1.5.4"></a> <a href="firmware/audi_crec_esp32c3/"><img src="docs/art/esp.svg" alt="ESP32 firmware 1.3.8"></a> <a href="LICENSE.md"><img src="docs/art/terms.svg" alt="Separate component licenses"></a>
 
 [Русский](docs/README.md) · [Build](docs/build.md) · [Compatibility](docs/compatibility.md) · [Roadmap](ROADMAP.md)
 
-<img src="docs/screens/tour.gif" width="480" alt="MIBDash simulator · SPORT → ENGINE → STAGE 2 / AIR → HIGHWAY">
+<img src="docs/screens/sport.png" width="480" alt="SPORT · ignition correction, boost and measured lambda">
 
 </div>
 
-The animation uses the MIBDash simulator. Its motion follows rescaled, smoothed driving patterns. Values, timing and trip totals are illustrative. [View still frames](#on-the-cluster).
+Simulator frame with synthetic readings. [Previous 1.5.3 animation](docs/screens/tour.gif). [View still frames](#on-the-cluster).
 
 This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 TFSI CREC. It puts five views in the cluster’s **NAV** tab. The steering wheel roller changes pages. Once configured, the ESP32-C3 handles the diagnostic connection without a phone.
 
-[**Source release**](CHANGELOG.md) · MIBDash patch 1.5.3 and ESP32-C3 firmware 1.3.7. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
+[**Local candidate**](CHANGELOG.md) · MIBDash patch 1.5.4 and ESP32-C3 firmware 1.3.8. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
 
 [Hardware matrix](docs/compatibility.md) · [Wire format](docs/protocol.md) · [Contributing](CONTRIBUTING.md)
 
@@ -26,9 +26,9 @@ This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 
 | --- | --- |
 | [**START**](docs/screens/start.png) | Warm-up progress for the engine, transmission and sport differential |
 | [**HIGHWAY**](docs/screens/highway.png) | Current consumption, trip average and a moving gauge. At low speed it switches to litres per hour. |
-| [**SPORT**](docs/screens/sport.png) | Oil temperature, boost and RPM, with coolant, intake temperature and rail pressure below |
+| [**SPORT**](docs/screens/sport.png) | Worst ignition correction, boost and measured lambda above four temperatures |
 | [**ENGINE**](docs/screens/engine.png) | Engine oil, coolant, S tronic temperature, both intake banks and supply voltage |
-| [**STAGE 2 / AIR**](docs/screens/air.png) | Sport differential, ignition correction, air reservoir pressure and compressor temperature |
+| [**STAGE 2 / AIR**](docs/screens/air.png) | Sport differential, air reservoir, compressor, rail pressure, fuel rate and voltage |
 
 <details>
 <summary><b>All five screens · static simulator gallery</b></summary>
@@ -36,7 +36,7 @@ This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 
 <p align="center">
 <img src="docs/screens/start.png" alt="START warm-up indicators" width="480"><br>
 <img src="docs/screens/highway.png" alt="HIGHWAY consumption and temperatures" width="480"><br>
-<img src="docs/screens/sport.png" alt="SPORT oil, boost and RPM gauges" width="480"><br>
+<img src="docs/screens/sport.png" alt="SPORT ignition correction, boost and lambda" width="480"><br>
 <img src="docs/screens/engine.png" alt="ENGINE thermal overview" width="480"><br>
 <img src="docs/screens/air.png" alt="STAGE 2 and air suspension details" width="480">
 </p>
@@ -59,7 +59,7 @@ flowchart LR
     class MMI,FIS display
 ```
 
-The bridge groups engine readings into two requests. The current page determines how often each group runs. SPORT prioritises RPM and boost. START checks the transmission and differential more often. Without a page hint the bridge returns to a slower background schedule.
+The bridge groups engine readings into two requests. The current page determines how often each group runs. SPORT also requests measured lambda. RPM stays available internally for engine state and alerts. START checks the transmission and differential more often. Without a page hint the bridge returns to a slower background schedule.
 
 ## Try the code
 

@@ -4,6 +4,14 @@
 
 The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is versioned independently.
 
+## Unreleased · 1.5.4 candidate / ESP32-C3 1.3.8
+
+- SPORT combines worst ignition retard, boost and measured lambda. All four temperature fields follow the HIGHWAY ordering.
+- ENGINE splits the two intake banks. STAGE 2 / AIR groups the pneumatic readings and uses the pressure bar for fuel rail pressure.
+- The live RPM gauge is removed from the five telemetry pages. RPM-based status and alerts remain active.
+- An early gearbox warning colours the value. Red thermal alerts identify the responsible signal when possible. The gearbox thresholds remain 95 and 105 °C.
+- The ESP requests measured lambda only on SPORT. Previous firmware leaves this field blank.
+
 ## v1.5.3 · First public source release
 
 | Component | Version | Contents |
