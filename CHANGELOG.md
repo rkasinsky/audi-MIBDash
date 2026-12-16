@@ -7,9 +7,9 @@ The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is v
 ## Unreleased · 1.5.4 candidate / ESP32-C3 1.3.8
 
 - SPORT combines worst ignition retard, boost and measured lambda. All four temperature fields follow the HIGHWAY ordering.
-- ENGINE splits the two intake banks. STAGE 2 / AIR groups the pneumatic readings and uses the pressure bar for fuel rail pressure.
+- TEMPS replaces ENGINE and shows both intake banks, differential and air compressor temperatures. STAGE 2 / AIR has a dedicated voltage tile and a fuel rail pressure bar.
 - The live RPM gauge is removed from the five telemetry pages. RPM-based status and alerts remain active.
-- An early gearbox warning colours the value. Red thermal alerts identify the responsible signal when possible. The gearbox display turns amber at 100 °C and red at 107 °C. On cooling, red clears at 103 °C and amber at 96 °C.
+- An early gearbox warning colours the value. Red thermal alerts identify the responsible signal when possible. As S tronic warms up, the display is white through 49 °C, blue from 50 to 99 °C, amber from 100 to 106 °C and red from 107 °C. On cooling, red clears at 103 °C and amber at 96 °C.
 - The ESP requests measured lambda only on SPORT. Previous firmware leaves this field blank.
 
 ## v1.5.3 · First public source release

@@ -27,8 +27,8 @@ This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 
 | [**START**](docs/screens/start.png) | Warm-up progress for the engine, transmission and sport differential |
 | [**HIGHWAY**](docs/screens/highway.png) | Current consumption, trip average and a moving gauge. At low speed it switches to litres per hour. |
 | [**SPORT**](docs/screens/sport.png) | Worst ignition correction, boost and measured lambda above four temperatures |
-| [**ENGINE**](docs/screens/engine.png) | Engine oil, coolant, S tronic temperature, both intake banks and supply voltage |
-| [**STAGE 2 / AIR**](docs/screens/air.png) | Sport differential, air reservoir, compressor, rail pressure, fuel rate and voltage |
+| [**TEMPS**](docs/screens/engine.png) | Engine oil, coolant, S tronic, both intake banks, sport differential and air compressor temperatures |
+| [**STAGE 2 / AIR**](docs/screens/air.png) | Sport differential, reservoir pressure, voltage, fuel rail pressure, transmission temperature and fuel rate |
 
 <details>
 <summary><b>All five screens · static simulator gallery</b></summary>
@@ -37,7 +37,7 @@ This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 
 <img src="docs/screens/start.png" alt="START warm-up indicators" width="480"><br>
 <img src="docs/screens/highway.png" alt="HIGHWAY consumption and temperatures" width="480"><br>
 <img src="docs/screens/sport.png" alt="SPORT ignition correction, boost and lambda" width="480"><br>
-<img src="docs/screens/engine.png" alt="ENGINE thermal overview" width="480"><br>
+<img src="docs/screens/engine.png" alt="TEMPS thermal overview" width="480"><br>
 <img src="docs/screens/air.png" alt="STAGE 2 and air suspension details" width="480">
 </p>
 </details>
