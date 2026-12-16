@@ -8,6 +8,10 @@ Include the affected page, software versions, what you expected and what happene
 
 Use synthetic packets like the [protocol examples](docs/protocol.md). Remove identifiers, account names, Wi-Fi credentials, Bluetooth addresses, device IDs, VINs, location, trip history and photo metadata. Never attach raw serial output, diagnostic exports, private keys, firmware backups or a populated `secrets.h`.
 
+## Licensing
+
+Read the [component licenses](LICENSE.md) before contributing. Only submit changes you have permission to share under the applicable terms. The firmware and Java patch have separate licenses.
+
 ## Changing the code
 
 1. Run `./tools/check.sh` from the repository root.

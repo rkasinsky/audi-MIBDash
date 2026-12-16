@@ -40,10 +40,19 @@ This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 
 
 ## How it works
 
-```text
-Vehicle ECUs ── OBD ── vLinker MC+ ── BLE ── ESP32-C3 ── Wi-Fi / UDP ── MIBDash
-                                              ▲                           │
-                                              └──── active page hint ─────┘
+```mermaid
+flowchart LR
+    ECU["Vehicle ECUs"] <-->|OBD| OBD["vLinker MC+"]
+    OBD <-->|BLE| ESP["ESP32-C3"]
+    ESP -->|Wi-Fi · UDP| MMI["MIBDash"]
+    MMI -.->|Page| ESP
+    MMI -->|NAV| FIS(["Cluster"])
+    classDef vehicle fill:#202631,stroke:#738197,color:#f2f5fa
+    classDef bridge fill:#102e40,stroke:#55bef8,color:#d6f1ff,stroke-width:2px
+    classDef display fill:#32171e,stroke:#f54a55,color:#fff0f1,stroke-width:2px
+    class ECU,OBD vehicle
+    class ESP bridge
+    class MMI,FIS display
 ```
 
 The bridge groups engine readings into two requests. The current page determines how often each group runs. SPORT prioritises RPM and boost. START checks the transmission and differential more often. Without a page hint the bridge returns to a slower background schedule.
@@ -69,6 +78,15 @@ Run the desktop checks from a fresh checkout with Bash, a C++17 compiler, Node.j
 - Three fast samples per second in SPORT is a scheduling target. Bluetooth latency and time spent reading other control units can reduce the actual rate.
 - [Direct Bluetooth from the MMI](docs/bluetooth.md) remains unverified. The working data path uses the ESP32-C3.
 - The dashboard is supplementary. The warm-up and warning logic is project-specific. Follow the vehicle’s own warnings and verify readings independently. Configure and test while parked.
+
+## Licensing
+
+| Component | Use and redistribution |
+| --- | --- |
+| [ESP32-C3 firmware](firmware/LICENSE.md) | PolyForm Noncommercial 1.0.0. Retain the [project notice](firmware/NOTICE) when sharing. Commercial use requires separate permission. |
+| [MIBDash patch](patches/LICENSE) | GPLv3. Commercial distribution is allowed under the GPL terms. |
+
+[License scope and commercial inquiries](LICENSE.md)
 
 ## Credits
 

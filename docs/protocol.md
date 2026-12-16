@@ -4,6 +4,28 @@
 
 The bridge is the only OBD client in normal operation. It sends ASCII datagrams to the MMI over the car hotspot. The default destination is UDP 49162, with 49161 and 49160 as alternatives. The MMI replies to port 19841 on the ESP.
 
+## From a page change to a fresh reading
+
+The example follows a switch to SPORT. The session identifier ties the page request to the active bridge. Ordinary telemetry continues if the MMI stops sending page hints.
+
+```mermaid
+sequenceDiagram
+    participant V as vLinker MC+
+    participant E as ESP32-C3
+    participant M as MIBDash
+    E->>M: CMD1 · session 10
+    M-->>E: PORT 49162
+    M-->>E: PAGE 10 1 · SPORT
+    loop While SPORT is visible
+        E->>V: Grouped engine request
+        V-->>E: RPM, pressure, speed, fuel
+        E->>M: CMD1 · fresh values
+        M-->>E: Renew page hint every second
+    end
+    Note over E,M: No renewal for 3.5 seconds
+    E->>E: Resume background polling
+```
+
 ## Messages
 
 The following packets are synthetic examples. Each line represents one datagram.
