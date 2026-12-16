@@ -79,7 +79,7 @@ static constexpr uint32_t ELM_INIT_TIMEOUT_MS = 2800U;
 static constexpr uint32_t TICK_BUDGET_MS = 2400U;    // Hard wall-clock cap per tick (<4.5s MMI limit)
 static constexpr uint32_t RESTORE_RESERVE_MS = 450U; // Reserved for restoreObdHeader before deadline
 static constexpr uint32_t PORTAL_TIMEOUT_MS = 300000U;  // 5 minutes
-static constexpr uint8_t MAX_CONSEC_TIMEOUTS = 6;
+static constexpr uint8_t MAX_TRANSPORT_ERRORS = 6;
 
 static char gDeviceId[24] = "esp32c3";
 
@@ -100,6 +100,7 @@ static crec::MibBridge gBridge;
 // Target UDP port (steerable by MMI "PORT <nnnnn>" reply on UDP 19841)
 static uint16_t gActiveUdpPort = DEFAULT_MMI_UDP_PORT;
 static bool gMmiPortConfirmed = false;
+static uint32_t gLastMmiReplyMs = 0;
 static uint32_t gLastSpareCopyMs = 0;
 static uint32_t gLastWifiAttemptMs = 0;
 static bool gWifiWasConnected = false;
@@ -124,7 +125,7 @@ static bool gNeedDisconnectNotify = false;
 static bool gNeedObdReset = false;
 static uint32_t gBleGen = 1;
 static uint16_t gBleWriteChunk = 20;
-static uint8_t gConsecTimeouts = 0;
+static uint8_t gTransportErrors = 0;
 static String gCachedBleAddr;
 static uint8_t gCachedBleAddrType = BLE_ADDR_PUBLIC;
 static uint32_t gLastBleAttemptMs = 0;
@@ -163,6 +164,7 @@ static bool gSlowPending = false;
 static crec::PageLease gPageLease;
 static uint8_t gPage = crec::PAGE_COUNT;
 static crec::PollClock gMotionClock, gTemperatureClock;
+static uint32_t gAuxWaitingSince=0;
 static bool gLastWasMotion=false, gFallback=false;
 static uint32_t gFallbackAt=0;
 static uint8_t gMotionErrors=0, gTempErrors=0;
@@ -170,6 +172,7 @@ static bool gHasBaro = false;
 static float gBaroKpa = 100.0f;
 static uint32_t gBaroSeenMs = 0;
 static uint32_t gLastTripSendMs = 0;
+static uint32_t gLastEngineReplyMs = 0;
 static bool gTraceEnabled = false;
 static uint32_t gTraceStartMs = 0;
 
@@ -236,7 +239,8 @@ static void resetPollTimers() {
   gMotionErrors=gTempErrors=0;
   gHasBaro = false;
   gBaroSeenMs = 0;
-  gConsecTimeouts = 0;
+  gTransportErrors = 0;
+  gLastEngineReplyMs = millis();
 }
 
 static bool pollDue(PollSlot slot, uint32_t nowMs) {
@@ -268,6 +272,15 @@ static void loadConfigAndCounters(int64_t& outWireSid, int32_t& outTripId) {
   }
   int32_t nextTrip = lastTrip + 1;
   gPrefs.putInt("trip_id", nextTrip);
+  // A fresh NVS has no ordering relationship to the previous counter.
+  // Persist an installation ID instead of broadcasting part of the MAC.
+  uint32_t source = gPrefs.getUInt("source", 0);
+  if (!source) {
+    source = esp_random();
+    if (!source) source = 1;
+    gPrefs.putUInt("source", source);
+  }
+  std::snprintf(gDeviceId, sizeof(gDeviceId), "esp32c3-%08lX", (unsigned long)source);
   gPrefs.end();
 
   outWireSid = crec::WIRE_SID_BASE + static_cast<int64_t>(bootCount) * 1000LL;
@@ -478,7 +491,7 @@ static void serviceSerialCli() {
     } else if (line.equalsIgnoreCase("TRACE") || line.equalsIgnoreCase("TRACE OFF")) {
       gTraceEnabled = line.equalsIgnoreCase("TRACE");
       gTraceStartMs = millis();
-      Serial.println(gTraceEnabled ? "[TRACE] CMD1 enabled for 120s" : "[TRACE] off");
+      Serial.println(gTraceEnabled ? "[TRACE] CMD1, trip coverage and request timings enabled for 120s" : "[TRACE] off");
     } else if (line.length()==11 && line.startsWith("PAGE TEST ") && !gPortalMode &&
                line[10]>='0' && line[10]<'0'+crec::PAGE_COUNT) {
       gPageLease.page=static_cast<crec::Page>(line[10]-'0');
@@ -502,6 +515,10 @@ static void sendUdpRaw(const char* payload, size_t len, uint16_t port) {
 }
 
 static void sendToMmi(const char* payload, size_t len, uint32_t nowMs) {
+  // The listener can restart on another port without dropping the hotspot.
+  if (gMmiPortConfirmed && nowMs - gLastMmiReplyMs >= 65000U) {
+    gMmiPortConfirmed = false;
+  }
   sendUdpRaw(payload, len, gActiveUdpPort);
   // Per Obd.java rc2: until MMI replies with "PORT <nnnnn>", mirror once/sec to the
   // canonical primary+spare port set {base, base-1, base-2} = {49162, 49161, 49160}.
@@ -537,9 +554,14 @@ static void serviceMmiUdpRx() {
   const uint16_t port = gUdp.remotePort();
   if (port>=gCfg.udpPort-2 && port<=gCfg.udpPort &&
       gPageLease.receive(rx,static_cast<size_t>(n),gBridge.wireSid(),millis())) return;
-  if (std::strncmp(rx, "PORT ", 5) == 0) {
-    int p = std::atoi(rx + 5);
-    if (p >= static_cast<int>(gCfg.udpPort) - 2 && p <= static_cast<int>(gCfg.udpPort)) {
+  if (n >= 9 && n <= 10 && rx[5] != '0' && std::strncmp(rx, "PORT ", 5) == 0) {
+    int p=0;
+    for (int i=5;i<n;++i) {
+      if (rx[i]<'0'||rx[i]>'9') return;
+      p=p*10+(rx[i]-'0');
+    }
+    if (p==port && p >= static_cast<int>(gCfg.udpPort) - 2 && p <= static_cast<int>(gCfg.udpPort)) {
+      gLastMmiReplyMs = millis();
       gActiveUdpPort = static_cast<uint16_t>(p);
       gMmiPortConfirmed = true;
       Serial.printf("[UDP] MMI (%s) confirmed port %u\n", senderIp.toString().c_str(),
@@ -637,6 +659,12 @@ static void forceBleReconnect(const char* reason) {
   }
 }
 
+static bool transportError(uint32_t gen) {
+  if (isBleGenLive(gen) && ++gTransportErrors >= MAX_TRANSPORT_ERRORS)
+    forceBleReconnect("repeated ELM transport failures");
+  return false;
+}
+
 static bool exchangeCmd(const char* cmd, char* replyOut, size_t replyCap, uint32_t expectedGen,
                         uint32_t timeoutMs = ELM_TIMEOUT_MS) {
   if (replyOut && replyCap > 0) replyOut[0] = '\0';
@@ -650,6 +678,7 @@ static bool exchangeCmd(const char* cmd, char* replyOut, size_t replyCap, uint32
   portEXIT_CRITICAL(&gBleMux);
   xSemaphoreTake(gRxSem, 0);
 
+  const uint32_t started = millis();
   char tx[64];
   int txLen = std::snprintf(tx, sizeof(tx), "%s\r", cmd);
   if (txLen <= 0 || static_cast<size_t>(txLen) >= sizeof(tx)) return false;
@@ -660,16 +689,20 @@ static bool exchangeCmd(const char* cmd, char* replyOut, size_t replyCap, uint32
   for (size_t off = 0; off < total; off += chunkMax) {
     size_t part = (total - off < chunkMax) ? (total - off) : chunkMax;
     bool wrote = gWriteChar->writeValue(reinterpret_cast<uint8_t*>(tx + off), part, false);
-    if (!wrote) return false;
+    if (!wrote) {
+      // A partial command must never prefix the next request.
+      if (off && isBleGenLive(expectedGen)) {
+        forceBleReconnect("partial ELM write");
+        return false;
+      }
+      return transportError(expectedGen);
+    }
     if (off + part < total) delay(8);
   }
 
   if (xSemaphoreTake(gRxSem, pdMS_TO_TICKS(timeoutMs)) != pdTRUE) {
-    gConsecTimeouts++;
-    if (gConsecTimeouts >= MAX_CONSEC_TIMEOUTS) {
-      forceBleReconnect("repeated ELM timeouts");
-    }
-    return false;
+    if (traceActive()) Serial.printf("[POLL] %s timeout %lu ms\n",cmd,(unsigned long)(millis()-started));
+    return transportError(expectedGen);
   }
   if (!isBleGenLive(expectedGen)) return false;
 
@@ -685,12 +718,13 @@ static bool exchangeCmd(const char* cmd, char* replyOut, size_t replyCap, uint32
     replyOut[rxLen] = '\0';
   }
   portEXIT_CRITICAL(&gBleMux);
-  if (overflow || rxLen >= replyCap) {
+  if (!done || overflow || rxLen == 0 || rxLen >= replyCap) {
     replyOut[0] = '\0';
-    return false;
+    return transportError(expectedGen);
   }
-  if (done) gConsecTimeouts = 0;
-  return done;
+  gTransportErrors = 0;
+  if (traceActive()) Serial.printf("[POLL] %s %lu ms\n",cmd,(unsigned long)(millis()-started));
+  return true;
 }
 
 static bool exchangeAtOk(const char* cmd, uint32_t gen, uint32_t timeoutMs = ELM_TIMEOUT_MS) {
@@ -736,7 +770,7 @@ static constexpr const char* ENGINE_RX = "ATCRA 7E8";
 static bool restoreObdHeader(bool usedFc, uint32_t gen, uint32_t deadlineMs) {
   auto stepOk = [&](const char* c) {
     uint32_t w = crec::remainingBudgetMs(millis(), deadlineMs, 0U, 250U);
-    if (w < 80U) w = 80U;
+    if (w < 80U) return false;
     return exchangeAtOk(c, gen, w);
   };
   bool ok = true;
@@ -1004,6 +1038,11 @@ static void flushMmiFrames(uint32_t expectedGen) {
     if (tripLen > 0) {
       gLastTripSendMs = sendMs;
       sendToMmi(tripPkt, tripLen, sendMs);
+      if (traceActive()) {
+        const char* totals = std::strstr(tripPkt," dist=");
+        Serial.printf("[TRIP] %lu id=%ld cover=%u%%%s\n", (unsigned long)sendMs,
+                      (long)gBridge.tripId(), gBridge.fuelCoveragePct(), totals ? totals : "");
+      }
     }
   }
 }
@@ -1015,13 +1054,11 @@ static bool canContinueTick(uint32_t gen, uint32_t deadlineMs, uint32_t reserveM
 
 static void publishBoost(float mapKpa, uint32_t t) {
   if (gHasBaro && (t - gBaroSeenMs) <= BARO_MAX_AGE_MS) {
-    float boostBar = (mapKpa - gBaroKpa) / 100.0f;
-    gBridge.setSample(crec::SIG_BST, static_cast<int32_t>(std::lround(boostBar * 10.0f)),
-                      t);
-    gBridge.setSample(crec::SIG_BSTC, static_cast<int32_t>(std::lround(boostBar * 100.0f)),
-                      t);
-    gBridge.noteBoostMaxDeciKpa(
-        static_cast<int32_t>(std::lround((mapKpa - gBaroKpa) * 10.0f)));
+    // Retain tenths of a kPa until the final rounding step.
+    const int32_t delta = std::lround(mapKpa * 10.0f) - std::lround(gBaroKpa * 10.0f);
+    gBridge.setSample(crec::SIG_BST, (delta + (delta < 0 ? -50 : 50)) / 100, t);
+    gBridge.setSample(crec::SIG_BSTC, (delta + (delta < 0 ? -5 : 5)) / 10, t);
+    gBridge.noteBoostMaxDeciKpa(delta);
   }
 }
 
@@ -1173,6 +1210,7 @@ static bool groupTick(uint32_t gen) {
     gTemperatureClock = {};
     gSlowPending=false;
     gLastWasMotion=false;
+    gAuxWaitingSince=0;
     // Pull forward newly visible slow sensors, never push a deadline back.
     if (page==crec::START || page==crec::ENGINE) {
       gNextPollMs[POLL_DIFF]=0;
@@ -1191,10 +1229,41 @@ static bool groupTick(uint32_t gen) {
   char reply[256] = {};
   bool motion = gMotionClock.due(start);
   bool temperatures = gTemperatureClock.due(start);
-  // A very slow adapter must still return temperatures and knock corrections.
-  bool auxiliary = gTemperatureClock.remaining(start)>700U && pollDue(POLL_AUX,start) && slowDue(start);
-  bool lambdaDue = page==crec::SPORT && pollDue(POLL_LAMBDA,start);
-  bool backgroundDue = lambdaDue || temperatures || pollDue(POLL_KNOCK,start) || pollDue(POLL_BARO,start) || auxiliary;
+  const bool lambdaDue = page==crec::SPORT && pollDue(POLL_LAMBDA,start);
+  const bool auxDue = pollDue(POLL_AUX,start) && slowDue(start);
+  if (!auxDue) gAuxWaitingSince = 0;
+  else if (!gAuxWaitingSince) gAuxWaitingSince = start;
+  const bool auxiliary = auxDue && gTemperatureClock.remaining(start)>700U;
+  const bool knockDue = pollDue(POLL_KNOCK,start);
+  const bool backgroundDue = lambdaDue || temperatures || knockDue || pollDue(POLL_BARO,start) || auxiliary;
+
+  // Stage a secondary ECU visit with fresh short-lived readings. Bound the
+  // wait even when a slow BLE connection keeps every primary group due.
+  const uint32_t motionAge = gBridge.ageMs(crec::SIG_RPM,start);
+  const uint32_t knockAge = gBridge.ageMs(crec::SIG_KNK,start);
+  const uint32_t lambdaAge = gBridge.ageMs(crec::SIG_LAMBDA,start);
+  const bool sport = page == crec::SPORT;
+  const bool delayed = auxDue && start-gAuxWaitingSince >= 2000U;
+  const bool fresh = motionAge < 700U && (!sport || (lambdaAge < 780U && knockAge < 1400U));
+  if ((auxiliary && fresh) || (delayed && motionAge < 800U)) {
+    gAuxWaitingSince = 0;
+    gLastWasMotion = false;
+    pollSecondary(gen,start+TICK_BUDGET_MS,&profile);
+    schedulePoll(POLL_AUX,millis(),800U);
+    return true;
+  }
+  // Alternate short requests as their expiry approaches. The normal
+  // retry deadlines still apply to missing or unsupported channels.
+  const bool urgent = sport && motionAge < 1700U && gBridge.ageMs(crec::SIG_OIL,start) < 5100U;
+  if (urgent && knockDue && knockAge >= 2300U) {
+    motion = false;
+    temperatures = false;
+  } else if (lambdaDue && urgent && (lambdaAge >= 1650U || auxiliary)) {
+    gLastWasMotion=false;
+    pollLambda(gen,start,ELM_TIMEOUT_MS);
+    flushMmiFrames(gen);
+    return true;
+  }
   if (motion && (!gLastWasMotion || !backgroundDue)) {
     gMotionClock.start(start,profile.fast);
     gLastWasMotion=true;
@@ -1204,12 +1273,12 @@ static bool groupTick(uint32_t gen) {
       gMotionErrors=0;
       uint32_t t=millis();
       gBridge.setSample(crec::SIG_RPM,v.rpm,t);
+      gLastEngineReplyMs = t;
       gBridge.noteRpmMax(v.rpm);
       gBridge.setSample(crec::SIG_RAIL,v.railBar,t);
       gBridge.setSample(crec::SIG_SPD,v.speed,t);
-      gBridge.updateSpeed(v.speed,t);
       gBridge.setSample(crec::SIG_FUEL,(v.fuelClph+5)/10,t);
-      gBridge.updateFuelRate(v.fuelClph*0.01f,t);
+      gBridge.updateMotion(v.speed,v.fuelClph / 100.0,t);
       publishBoost(v.mapDeciKpa*0.1f,t);
     } else if (++gMotionErrors>=2) {
       groupFallback("motion");
@@ -1228,8 +1297,7 @@ static bool groupTick(uint32_t gen) {
       gBridge.setSample(crec::SIG_OIL,v.oil,t);
       gBridge.noteOilMax(v.oil);
       gBridge.setSample(crec::SIG_COOL,v.coolant,t);
-      gBridge.setSample(crec::SIG_IAT,v.intake1,t);
-      gBridge.setSample(crec::SIG_IAT2,v.intake2,t);
+      gBridge.updateIntake(v.intake1,v.intake2,t);
       gBridge.setSample(crec::SIG_VOLT,v.centivolts,t);
     } else if (++gTempErrors>=2) {
       groupFallback("temperature");
@@ -1242,15 +1310,11 @@ static bool groupTick(uint32_t gen) {
       gBaroSeenMs=millis();
       schedulePoll(POLL_BARO,gBaroSeenMs,120000U);
     } else schedulePoll(POLL_BARO,millis(),5000U);
-  } else if (pollDue(POLL_KNOCK,start)) {
+  } else if (knockDue) {
     if (exchangeCmd("22200A200B200C200D200E200F",reply,sizeof(reply),gen) &&
         isBleGenLive(gen) && gBridge.updateKnock(reply,millis())) {
       schedulePoll(POLL_KNOCK,start,profile.knock);
     } else schedulePoll(POLL_KNOCK,millis(),600U);
-  } else if (auxiliary) {
-    pollSecondary(gen,start+TICK_BUDGET_MS,&profile);
-    schedulePoll(POLL_AUX,millis(),800U);
-    return true;
   } else if (lambdaDue) {
     pollLambda(gen,start,ELM_TIMEOUT_MS);
   }
@@ -1267,6 +1331,13 @@ static void pollCarTick() {
   if (!ready) return;
 
   const uint32_t tickStartMs = millis();
+  // An ELM prompt or AT OK proves only the BLE path. If all primary
+  // engine reads fail (including repeated NO DATA), restart this session.
+  // Optional unsupported PIDs alone never trigger recovery.
+  if (tickStartMs - gLastEngineReplyMs >= 15000U) {
+    forceBleReconnect("no valid engine response for 15s");
+    return;
+  }
   const uint32_t deadlineMs = tickStartMs + TICK_BUDGET_MS;
   uint32_t nowMs = tickStartMs;
   char reply[256] = {0};
@@ -1277,6 +1348,8 @@ static void pollCarTick() {
       return;
     }
     gNeedObdReset = false;
+    flushMmiFrames(gen);
+    return;
   }
 
   if (groupTick(gen)) return;
@@ -1292,6 +1365,7 @@ static void pollCarTick() {
         crec::decodeMode01Rpm(reply, rpm)) {
       uint32_t t = millis();
       gBridge.setSample(crec::SIG_RPM, rpm, t);
+      gLastEngineReplyMs = t;
       gBridge.noteRpmMax(rpm);
       schedulePoll(POLL_RPM, t, 300U);
     } else {
@@ -1305,6 +1379,7 @@ static void pollCarTick() {
         crec::decodeMode01Speed(reply, spd)) {
       uint32_t t = millis();
       gBridge.setSample(crec::SIG_SPD, spd, t);
+      gLastEngineReplyMs = t;
       gBridge.updateSpeed(spd, t);
       schedulePoll(POLL_SPD, t, 500U);
     } else {
@@ -1396,20 +1471,20 @@ static void pollCarTick() {
       if (exchangeBounded("22F477", reply, sizeof(reply), gen, deadlineMs) &&
           crec::decodeUdsIatBanks(reply, b1, b2)) {
         uint32_t t = millis();
-        gBridge.setSample(crec::SIG_IAT, b1, t);
-        gBridge.setSample(crec::SIG_IAT2, b2, t);
+        gBridge.updateIntake(b1,b2,t);
         schedulePoll(POLL_IAT, t, 1500U);
       } else {
+        gBridge.updateIntake(INT32_MIN,INT32_MIN,millis());
         schedulePoll(POLL_IAT, millis(), 2500U);
       }
     }
     if (doFuel && canContinueTick(gen, deadlineMs)) {
-      float lph = 0.0f;
+      int32_t clph = 0;
       if (exchangeBounded("22204C", reply, sizeof(reply), gen, deadlineMs) &&
-          crec::decodeUdsFuelRateLph(reply, lph)) {
+          crec::decodeFuelClph(reply, clph)) {
         uint32_t t = millis();
-        gBridge.setSample(crec::SIG_FUEL, static_cast<int32_t>(std::lround(lph * 10.0f)), t);
-        gBridge.updateFuelRate(lph, t);
+        gBridge.setSample(crec::SIG_FUEL, (clph + 5) / 10, t);
+        gBridge.updateFuelRate(clph / 100.0, t);
         schedulePoll(POLL_FUEL, t, 1000U);
       } else {
         schedulePoll(POLL_FUEL, millis(), 2000U);
@@ -1460,9 +1535,6 @@ void setup() {
   int64_t wireSid = crec::WIRE_SID_BASE;
   int32_t tripId = crec::TRIP_ID_BASE;
   loadConfigAndCounters(wireSid, tripId);
-  uint64_t efuseMac = ESP.getEfuseMac();
-  std::snprintf(gDeviceId, sizeof(gDeviceId), "esp32c3-%06lX",
-                static_cast<unsigned long>(efuseMac & 0xFFFFFFULL));
   gBridge.begin(wireSid, tripId, FW_VERSION, gDeviceId);
 
   gRxSem = xSemaphoreCreateBinary();

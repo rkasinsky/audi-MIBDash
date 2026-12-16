@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include "crec_protocol.h"
 #include "crec_fast.h"
 #include "portal_password.h"
@@ -83,9 +84,9 @@ static void testIsoTpHexParser() {
   assert(!decodeMode01Rpm("004\r0:410C0\r1:C80\r", rpm));
 
   // Calibrated fuel rate 204C: 0x0065 = 101 -> 1.01 l/h (1:1 with OBDeleven)
-  float lph = 0.0f;
-  assert(decodeUdsFuelRateLph("62204C0065", lph));
-  assert(std::lround(lph * 100.0f) == 101);
+  int32_t clph = 0;
+  assert(decodeFuelClph("62204C0065", clph));
+  assert(clph == 101);
 
   // Calibrated TCU 1021: 0x005C = 92 C
   int32_t gbx = 0;
@@ -437,7 +438,8 @@ static void testSportUpdates() {
   TemperatureSample t = {};
   assert(parseTemperatures("013\r0:62202F0E4DF4\r1:0585F477056100\r2:6100F44238AFAA",t));
   assert(t.oil==92 && t.coolant==93 && t.intake1==57 && t.intake2==57 && t.centivolts==1451);
-  assert(!parseTemperatures("013\r0:62202F0E4DF4\r1:0585F477016100\r2:6100F44238AFAA",t));
+  assert(parseTemperatures("013\r0:62202F0E4DF4\r1:0585F477016100\r2:6100F44238AFAA",t));
+  assert(t.intake1 == 57 && t.intake2 == INT32_MIN && t.oil == 92);
   assert(!parseTemperatures("013\r0:62202F0E4DF4\r1:0585F477056100\r2:6100F44338AFAA",t));
   PageLease lease;
   assert(!lease.active(0));
@@ -473,7 +475,71 @@ static void testSportUpdates() {
   std::printf("testSportUpdates: OK\n");
 }
 
+static void testAuditReadings() {
+  int32_t x = 0, y = 0;
+  assert(decodeUdsSportdiffSensor("7F2278\r7F2278\r622B0342", "622B03", x) && x == 26);
+  for (auto bad : {"7F2278", "7F2231\r622B0342", "7F2278\r622B0442",
+                   "622B0342\r7F2278", "7F2278\r622B0342\r622B0343", "622B0342AA"})
+    assert(!decodeUdsSportdiffSensor(bad, "622B03", x));
+  assert(!decodeUdsTcuOilTempC("621021005CFF", x));
+  assert(!decodeUdsIatBanks("62F477004A004A00", x, y));
+  assert(!decodeUdsIatBanks("62F477054A004A", x, y));
+  assert(decodeUdsIatBanks("62F477044A004B00", x, y) && x == INT32_MIN && y == 35);
+  MibBridge b;
+  b.begin(1,1,"test");
+  b.updateIntake(30,34,10);
+  char packet[512];
+  b.buildCmd1(10,packet,sizeof(packet));
+  b.updateIntake(x,y,20);
+  assert(b.buildCmd1(20,packet,sizeof(packet)) && std::strstr(packet," iat=-") &&
+         std::strstr(packet," iat2=35"));
+  for (int n=0; n<=65535; ++n) {
+    char raw[32];
+    std::snprintf(raw,sizeof(raw),"62204C%04X",n);
+    assert(decodeFuelClph(raw,x) && x==n);
+    std::snprintf(raw,sizeof(raw),"4134%04X8000",n);
+    if (decodeLambdaMilli(raw,x)) assert((x+5)/10 == (n*100+16384)/32768);
+    else assert(n < 17);
+  }
+  std::puts("testAuditReadings: OK");
+}
+
+static void testPairedTrip() {
+  MibBridge b;
+  char packet[256];
+  for (unsigned delay : {0U, 17U, 18U, 19U}) {
+    b.begin(1,2,"test");
+    for (unsigned t=0;t<=120;++t) {
+      if (t<delay) b.updateSpeed(60,t*1000);
+      else b.updateMotion(60,6,t*1000);
+    }
+    assert(b.buildTrip1(packet,sizeof(packet)) && std::strstr(packet,"dist=2000 time=120"));
+    if (!delay) assert(std::strstr(packet," fuel=200"));
+    else assert(!std::strstr(packet," fuel="));
+    if (delay==17) assert(std::strstr(packet," pml=172 pdist=1717"));
+    if (delay==18) assert(std::strstr(packet," pml=170 pdist=1700"));
+    if (delay==19) assert(!std::strstr(packet," pml="));
+  }
+  b.begin(1,3,"test");
+  for (unsigned t=0;t<=120;++t) {
+    b.updateSpeed(60,t*1000);
+    if (t>=10) b.updateFuelRate(0,t*1000+100);
+  }
+  assert(b.buildTrip1(packet,sizeof(packet)) && !std::strstr(packet," pml=") &&
+         !std::strstr(packet," fuel="));
+  b.begin(1,4,"test");
+  uint32_t now=0xfffff000U;
+  for (int i=0;i<101;++i) {
+    b.updateMotion(i%2 ? 72 : 0,i%2 ? 7.2 : 0,now);
+    now+=i%2 ? 1500U : 500U;
+  }
+  assert(b.buildTrip1(packet,sizeof(packet)) && std::strstr(packet,"dist=1000 time=100 fuel=100"));
+  std::puts("testPairedTrip: OK");
+}
+
 int main() {
+  testAuditReadings();
+  testPairedTrip();
   testTcuModuleTemperature();
   testCylinderFrames();
   testLambda();

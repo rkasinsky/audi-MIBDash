@@ -207,6 +207,13 @@ static inline size_t parseHexBytes(const char* raw, const char* expectedPrefix,
     if (lineLen == 0) continue;
     line[lineLen] = '\0';
 
+    // UDS 0x22 may report pending before a positive 0x62 response in
+    // the same ELM exchange. Only skip an exact, leading 0x7F 0x22 0x78.
+    // With no final payload we still return zero at the end of the loop.
+    if (expectedPrefix[0]=='6' && expectedPrefix[1]=='2' &&
+        !hasMulti && expectedLen<0 && singleCandidates==0 &&
+        std::strcmp(line,"7F2278")==0) continue;
+
     // Explicit ELM error / status tokens invalidate or are skipped cleanly
     if (std::strcmp(line, "SEARCHING...") == 0) continue;
     if (std::strcmp(line, "NODATA") == 0 || std::strcmp(line, "STOPPED") == 0 ||
@@ -334,7 +341,11 @@ static inline bool decodeMode01Baro(const char* raw, float& kpaOut) {
 static inline bool decodeLambdaMilli(const char* raw, int32_t& milli) {
   uint8_t bytes[16];
   if (parseHexBytes(raw, "4134", bytes, sizeof(bytes)) != 6) return false;
-  milli = (static_cast<int32_t>(readU16(bytes, 2)) * 1000 + 16384) / 32768;
+  // The cluster rounds thousandths to hundredths. Do not round a value
+  // just below a half-cent up to a false tie in that second conversion.
+  const int32_t scaled = readU16(bytes, 2) * 1000;
+  milli = (scaled + 16384) / 32768;
+  if (milli % 10 == 5 && scaled < milli * 32768) --milli;
   return milli > 0 && milli <= 2000;
 }
 
@@ -367,18 +378,24 @@ static inline bool decodeUdsOilTempC(const char* raw, float& oilCOut) {
   return true;
 }
 
-static inline bool decodeUdsIatBanks(const char* raw, int32_t& b1C, int32_t& b2C) {
-  uint8_t b[16];
-  if (parseHexBytes(raw, "62F477", b, sizeof(b)) < 7) return false;
-  b1C = static_cast<int32_t>(b[4]) - 40;
-  b2C = static_cast<int32_t>(b[6]) - 40;
-  return true;
+// F477 has a presence mask followed by four sensor slots. A missing
+// bank must not become a plausible temperature from an unused slot.
+static inline void readIntake(const uint8_t* data, int32_t& b1, int32_t& b2) {
+  b1 = (data[0] & 1) ? data[1] - 40 : INT32_MIN;
+  b2 = (data[0] & 4) ? data[3] - 40 : INT32_MIN;
 }
 
-static inline bool decodeUdsFuelRateLph(const char* raw, float& lphOut) {
-  uint8_t b[16];
-  if (parseHexBytes(raw, "62204C", b, sizeof(b)) < 5) return false;
-  lphOut = readU16(b, 3) * 0.01f;
+static inline bool decodeUdsIatBanks(const char* raw, int32_t& b1, int32_t& b2) {
+  uint8_t b[8];
+  if (parseHexBytes(raw, "62F477", b, sizeof(b)) != sizeof(b)) return false;
+  readIntake(b+3, b1, b2);
+  return b1 != INT32_MIN || b2 != INT32_MIN;
+}
+
+static inline bool decodeFuelClph(const char* raw, int32_t& clph) {
+  uint8_t b[5];
+  if (parseHexBytes(raw, "62204C", b, sizeof(b)) != sizeof(b)) return false;
+  clph = readU16(b, 3);
   return true;
 }
 
@@ -414,14 +431,14 @@ static inline bool decodeUdsTcuModuleTempC(const char* raw, int32_t& out) {
 
 static inline bool decodeUdsTcuOilTempC(const char* raw, int32_t& gbxCOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "621021", b, sizeof(b)) < 5) return false;
+  if (parseHexBytes(raw, "621021", b, sizeof(b)) != 5) return false;
   gbxCOut = static_cast<int32_t>(readI16(b, 3));
   return true;
 }
 
 static inline bool decodeUdsSportdiffSensor(const char* raw, const char* prefix, int32_t& tempCOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, prefix, b, sizeof(b)) < 4) return false;
+  if (parseHexBytes(raw, prefix, b, sizeof(b)) != 4) return false;
   tempCOut = static_cast<int32_t>(b[3]) - 40;
   return true;
 }
@@ -469,10 +486,16 @@ class MibBridge {
   }
 
   void breakIntegrationGaps() {
-    hasLastSpeedIntegr_ = false;
-    hasLastFuelIntegr_ = false;
     hasSpeedSample_ = false;
     hasFuelSample_ = false;
+    paired_ = false;
+  }
+
+  void updateIntake(int32_t first, int32_t second, uint32_t now) {
+    if (first == INT32_MIN) invalidateSignal(SIG_IAT);
+    else setSample(SIG_IAT, first, now);
+    if (second == INT32_MIN) invalidateSignal(SIG_IAT2);
+    else setSample(SIG_IAT2, second, now);
   }
 
   void setSample(SignalIdx idx, int32_t val, uint32_t nowMs) {
@@ -482,6 +505,18 @@ class MibBridge {
     ch_[idx].invalidated = false;
     ch_[idx].value = val;
     ch_[idx].seenMs = nowMs;
+  }
+
+  uint32_t ageMs(SignalIdx idx, uint32_t now) const {
+    return ch_[idx].active ? now - ch_[idx].seenMs : UINT32_MAX;
+  }
+
+  unsigned fuelCoveragePct() const {
+    if (tripTimeS_ <= 0.0) return 0;
+    double ratio = tripFuelCoveredTimeS_ / tripTimeS_;
+    if (tripDistM_ >= 50.0 && tripFuelCoveredDistM_ / tripDistM_ < ratio)
+      ratio = tripFuelCoveredDistM_ / tripDistM_;
+    return static_cast<unsigned>(ratio * 100.0 + 1e-6);
   }
 
   bool updateKnock(const char* raw, uint32_t nowMs) {
@@ -525,39 +560,51 @@ class MibBridge {
     }
   }
 
+  // Integrate speed once, even if fuel is unavailable. The portion
+  // eligible for averaging advances only when two new pairs bracket it.
   void updateSpeed(int32_t kmh, uint32_t nowMs) {
-    if (!hasMaxV_ || kmh > maxV_) {
-      hasMaxV_ = true;
-      maxV_ = kmh;
+    if (!hasMaxV_ || kmh > maxV_) maxV_ = kmh;
+    hasMaxV_ = true;
+    if (hasSpeedSample_) {
+      const uint32_t dt = nowMs - lastSpeedSampleMs_;
+      if (dt <= SPEED_INTEGR_MAX_GAP_MS) {
+        tripTimeS_ += dt / 1000.0;
+        tripDistM_ += (lastSpeedKmh_ + kmh) * (dt / 7200.0);
+      } else {
+        paired_ = false;
+      }
     }
     lastSpeedKmh_ = kmh;
     lastSpeedSampleMs_ = nowMs;
     hasSpeedSample_ = true;
+    // In single-query mode speed precedes fuel. Do not reuse the previous
+    // fuel reading while waiting for the next one.
+  }
 
-    if (hasLastSpeedIntegr_) {
-      uint32_t dtMs = nowMs - lastSpeedIntegrMs_;
-      if (dtMs > 0 && dtMs <= SPEED_INTEGR_MAX_GAP_MS) {
-        double dtS = static_cast<double>(dtMs) / 1000.0;
-        tripTimeS_ += dtS;
-        if (kmh > 0) {
-          tripDistM_ += static_cast<double>(kmh) * (dtS / 3.6);
-        }
-      }
+  void updateFuelRate(double lph, uint32_t nowMs) {
+    if (!hasSpeedSample_ || nowMs - lastSpeedSampleMs_ > 2400U) return;
+    if (paired_ && lastSpeedSampleMs_ == pairMs_) return;
+    const uint32_t dt = lastSpeedSampleMs_ - pairMs_;
+    if (paired_ && dt <= SPEED_INTEGR_MAX_GAP_MS &&
+        nowMs - lastFuelSampleMs_ <= SPEED_INTEGR_MAX_GAP_MS) {
+      tripFuelCoveredTimeS_ += dt / 1000.0;
+      tripFuelCoveredDistM_ += tripDistM_ - pairDistM_;
+      tripFuelMl_ += (lastFuelLph_ + lph) * (dt / 7200.0);
     }
-    lastSpeedIntegrMs_ = nowMs;
-    hasLastSpeedIntegr_ = true;
-    integrateFuel(nowMs);
-  }
-
-  void updateFuelRate(float lph, uint32_t nowMs) {
-    lastFuelLph_ = lph;
+    paired_ = true;
+    pairMs_ = lastSpeedSampleMs_;
+    pairDistM_ = tripDistM_;
     lastFuelSampleMs_ = nowMs;
+    lastFuelLph_ = lph;
     hasFuelSample_ = true;
-    hasAnyFuelData_ = true;
-    integrateFuel(nowMs);
   }
 
-  // Expire stale sensors (strictly never refreshing seenMs).
+  void updateMotion(int32_t kmh, double lph, uint32_t nowMs) {
+    updateSpeed(kmh, nowMs);
+    updateFuelRate(lph, nowMs);
+  }
+
+  // Expire stale sensors without refreshing seenMs.
   // Also breaks speed & fuel integration anchors once speed/fuel expire so a missed
   // poll without a physical BLE drop never integrates an unknown time interval.
   void expireStale(uint32_t nowMs) {
@@ -572,12 +619,11 @@ class MibBridge {
       }
     }
     if (hasSpeedSample_ && (nowMs - lastSpeedSampleMs_) > SPEED_INTEGR_MAX_GAP_MS) {
-      hasLastSpeedIntegr_ = false;
-      hasLastFuelIntegr_ = false;
+      paired_ = false;
       hasSpeedSample_ = false;
     }
     if (hasFuelSample_ && (nowMs - lastFuelSampleMs_) > FUEL_STALE_MS) {
-      hasLastFuelIntegr_ = false;
+      paired_ = false;
       hasFuelSample_ = false;
     }
   }
@@ -657,7 +703,7 @@ class MibBridge {
   }
 
   // Build TRIP1 packet when tripTime >= 1s. Returns 0 if not ready yet.
-  // Omits `fuel=` until at least one valid fuel-rate sample has been received.
+  // Legacy receivers only see fuel for a fully measured trip.
   size_t buildTrip1(char* buf, size_t cap) {
     if (tripTimeS_ < 1.0) return 0;
 
@@ -668,9 +714,15 @@ class MibBridge {
     appendFmt(buf, cap, pos, "TRIP1 id=%ld src=%s sid=%lld dist=%ld time=%ld",
               static_cast<long>(tripId_), deviceId_, static_cast<long long>(wireSid_),
               static_cast<long>(distM), static_cast<long>(timeS));
-    if (hasAnyFuelData_ && hasSufficientFuelCoverage()) {
-      int32_t fuelMl = static_cast<int32_t>(std::lround(tripFuelMl_));
-      appendFmt(buf, cap, pos, " fuel=%ld", static_cast<long>(fuelMl));
+    if (hasSufficientFuelCoverage()) {
+      const long ml = std::lround(tripFuelMl_);
+      if (tripFuelCoveredTimeS_ + 1e-6 >= tripTimeS_) {
+        appendFmt(buf, cap, pos, " fuel=%ld", ml);
+      } else if (ml > 0) {
+        // Keep total distance intact. Older receivers ignore these fields
+        // instead of dividing partial fuel by all kilometres.
+        appendFmt(buf, cap, pos, " pml=%ld pdist=%ld", ml, std::lround(tripFuelCoveredDistM_));
+      }
     }
     if (hasMaxV_) appendFmt(buf, cap, pos, " vmax=%ld", static_cast<long>(maxV_));
     if (hasMaxBst_) appendFmt(buf, cap, pos, " bst=%ld", static_cast<long>(maxBstDeciKpa_));
@@ -713,7 +765,6 @@ class MibBridge {
     tripFuelMl_ = 0.0;
     tripFuelCoveredDistM_ = 0.0;
     tripFuelCoveredTimeS_ = 0.0;
-    hasAnyFuelData_ = false;
     hasMaxV_ = false;
     hasMaxBst_ = false;
     hasMaxRpm_ = false;
@@ -724,34 +775,9 @@ class MibBridge {
 
   bool hasSufficientFuelCoverage() const {
     if (tripTimeS_ <= 0.0) return false;
-    if (tripFuelCoveredTimeS_ < tripTimeS_ * 0.85) return false;
-    if (tripDistM_ >= 50.0 && tripFuelCoveredDistM_ < tripDistM_ * 0.85) return false;
+    if (tripFuelCoveredTimeS_ + 1e-6 < tripTimeS_ * 0.85) return false;
+    if (tripDistM_ >= 50.0 && tripFuelCoveredDistM_ + 1e-6 < tripDistM_ * 0.85) return false;
     return true;
-  }
-
-  void integrateFuel(uint32_t nowMs) {
-    bool spdFresh = hasSpeedSample_ && (nowMs - lastSpeedSampleMs_) <= SPEED_INTEGR_MAX_GAP_MS;
-    bool fuelFresh = hasFuelSample_ && (nowMs - lastFuelSampleMs_) <= FUEL_STALE_MS;
-    if (!spdFresh || !fuelFresh) {
-      hasLastFuelIntegr_ = false;
-      return;
-    }
-    if (hasLastFuelIntegr_) {
-      uint32_t dtMs = nowMs - lastFuelIntegrMs_;
-      if (dtMs > 0 && dtMs <= SPEED_INTEGR_MAX_GAP_MS) {
-        double dtS = static_cast<double>(dtMs) / 1000.0;
-        tripFuelCoveredTimeS_ += dtS;
-        if (lastSpeedKmh_ > 0) {
-          tripFuelCoveredDistM_ += static_cast<double>(lastSpeedKmh_) * (dtS / 3.6);
-        }
-        if (lastFuelLph_ > 0.0f) {
-          // l/h * (dtS / 3600) * 1000 = ml
-          tripFuelMl_ += static_cast<double>(lastFuelLph_) * (dtS / 3.6);
-        }
-      }
-    }
-    lastFuelIntegrMs_ = nowMs;
-    hasLastFuelIntegr_ = true;
   }
 
   Channel ch_[SIG_COUNT];
@@ -768,19 +794,16 @@ class MibBridge {
   double tripFuelMl_ = 0.0;
   double tripFuelCoveredDistM_ = 0.0;
   double tripFuelCoveredTimeS_ = 0.0;
-  bool hasAnyFuelData_ = false;
-
-  bool hasLastSpeedIntegr_ = false;
-  uint32_t lastSpeedIntegrMs_ = 0;
-  bool hasLastFuelIntegr_ = false;
-  uint32_t lastFuelIntegrMs_ = 0;
+  bool paired_ = false;
+  uint32_t pairMs_ = 0;
+  double pairDistM_ = 0;
 
   bool hasSpeedSample_ = false;
   int32_t lastSpeedKmh_ = 0;
   uint32_t lastSpeedSampleMs_ = 0;
 
   bool hasFuelSample_ = false;
-  float lastFuelLph_ = 0.0f;
+  double lastFuelLph_ = 0.0;
   uint32_t lastFuelSampleMs_ = 0;
 
   bool hasMaxV_ = false;

@@ -53,10 +53,11 @@ static inline bool parseTemperatures(const char* raw, TemperatureSample& sample)
   uint8_t b[19];
   if (parseHexBytes(raw, "62202F", b, sizeof(b)) != sizeof(b) ||
       readU16(b,5)!=0xF405 || readU16(b,8)!=0xF477 ||
-      (b[10]&0x05)!=0x05 || readU16(b,15)!=0xF442) return false;
+      readU16(b,15)!=0xF442) return false;
   // floor(raw/10 - 273.15) matches the existing 202F decoder.
   sample = TemperatureSample{static_cast<int32_t>(std::floor(readU16(b,3)*0.1 - 273.15)),
-                             b[7]-40,b[11]-40,b[13]-40,(readU16(b,17)+5)/10};
+                             b[7]-40,0,0,(readU16(b,17)+5)/10};
+  readIntake(b+10, sample.intake1, sample.intake2);
   return true;
 }
 
