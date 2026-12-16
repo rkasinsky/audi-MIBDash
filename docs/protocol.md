@@ -1,0 +1,53 @@
+[Overview](../README.md) · [Build guide](build.md) · [Bluetooth](bluetooth.md)
+
+# Telemetry and page selection
+
+The bridge is the only OBD client in normal operation. It sends ASCII datagrams to the MMI over the car hotspot. The default destination is UDP 49162, with 49161 and 49160 as alternatives. The MMI replies to port 19841 on the ESP.
+
+## Messages
+
+The following packets are synthetic examples. Each line represents one datagram.
+
+```text
+CMD1 sid=10 n=1 src=esp32c3-demo full=1 menu=on rpm=2200 spd=100 oil=91 bstc=32 fuel=86
+CMD1 sid=10 n=2 src=esp32c3-demo rpm=2210 oil=91@850 iat=-
+TRIP1 id=5 src=esp32c3-demo sid=10 dist=50000 time=2100 fuel=5100
+PORT 49162
+PAGE 10 2
+```
+
+- **CMD1** carries live values. The source, session and sequence identify the stream. A full frame can repeat valid samples. The suffix `@850` means a sample is already 850 ms old. A dash invalidates a value. Zero is a measurement.
+- **TRIP1** carries totals. Distance is in metres, time in seconds and fuel in millilitres. Fuel is omitted until the measured intervals cover at least 85% of trip time and, from 50 m onward, 85% of distance.
+- **PORT** tells the bridge which listener is active.
+- **PAGE** requests a polling profile for the active session. The MMI refreshes a visible page about once per second. Without renewal the request expires after 3.5 seconds.
+
+## Polling intervals
+
+Values are target periods in milliseconds. The fast request groups RPM, manifold pressure, rail pressure, speed and fuel rate. The temperature request groups oil, coolant, intake readings and voltage. Gearbox, differential and air suspension use separate controllers.
+
+| Page | ID | Fast | Temperatures | Knock | Gearbox | Differential | Air |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Background | 0 | 1000 | 4000 | 1800 | 10000 | 18000 | 20000 |
+| SPORT | 1 | 333 | 2600 | 1300 | 11500 | 21000 | 22000 |
+| HIGHWAY | 2 | 500 | 2700 | 1500 | 8500 | 18000 | 20000 |
+| ENGINE | 3 | 500 | 2300 | 1400 | 6500 | 10500 | 18000 |
+| STAGE 2 / AIR | 4 | 500 | 2800 | 900 | 9000 | 8000 | 8000 |
+| START | 5 | 900 | 2300 | 1700 | 5500 | 7500 | 18000 |
+
+Two consecutive failures of a grouped request trigger a 15-second fallback to individual queries. Count unique sample times when measuring performance. Packet count and display animation rate can both exceed the sensor update rate.
+
+## Live values
+
+| Keys | Wire units | Bridge expiry |
+| --- | --- | ---: |
+| `rpm`, `spd` | rpm, km/h | 3 s |
+| `bst`, `bstc` | 0.1 bar, 0.01 bar | 3 s |
+| `rail`, `knk` | bar, 0.1° | 4 s |
+| `iat`, `iat2`, `fuel` | °C, °C, 0.1 L/h | 8 s |
+| `oil`, `cool` | °C | 15 s |
+| `gbx` | °C | 22 s |
+| `volt` | 0.01 V | 25 s |
+| `diff`, `airp` | °C, 0.1 bar | 40 s |
+| `airt` | °C | 50 s |
+
+See [profile definitions](../firmware/audi_crec_esp32c3/crec_fast.h) and [signal encoding](../firmware/audi_crec_esp32c3/crec_protocol.h) for the implementation.

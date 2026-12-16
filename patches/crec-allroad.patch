@@ -1,0 +1,3225 @@
+diff --git a/mmi/sim/src/local/mibdash/Sim.java b/mmi/sim/src/local/mibdash/Sim.java
+index c61e673..3d94161 100644
+--- a/mmi/sim/src/local/mibdash/Sim.java
++++ b/mmi/sim/src/local/mibdash/Sim.java
+@@ -209,15 +209,17 @@ public final class Sim {
+                 }
+                 if (!moduleOn) continue;
+                 n++;
++                int fuel = spd < 5 ? 12 : Math.max(0, (int) Math.round(spd * (0.9 + bst * 0.1)));
+                 String regenKey = regen == 3 ? "regen=2 regt=0" : "regen=" + regen + " regt=" + (regen == 2 ? 1 : 0);
+                 String m = "CMD1 n=" + n + " menu=on fw=SYMULATOR ecu=1 cool=" + cool + " oil=" + oil + " rpm=" + rpm
+                         + " spd=" + spd + " dpfdp=" + (5 + spd / 4) + " fill=" + fill + " " + regenKey + " regp=" + (regen >= 2 ? 40 : 0)
+                         + " dpfavg=253 egt1=" + egt1 + " egt2=" + (egt1 - 30) + " volt=" + volt + " gbx=" + gbx
+                         + " sootc=" + soot + " soots=" + (soot * 2 / 3) + " dpfkm=" + (regen >= 2 ? 0 : 180)
+-                        + " dpft=" + (regen >= 2 ? 1 : 240) + " bst=" + bst + " iat=8 iat2=34";
++                        + " dpft=" + (regen >= 2 ? 1 : 240) + " bst=" + bst + " iat=32 iat2=34 fuel=" + fuel
++                        + " diff=52 rail=142 airp=142 airt=39 knk=-15";
+                 send(sock, mmi, m);
+                 long now = System.currentTimeMillis();
+-                if (now - tripAt > 10000) {
++                if (now - tripAt > 1500) {
+                     tripAt = now;
+                     send(sock, mmi, "TRIP1 id=1 dist=12345 time=900 fuel=980 vmax=" + Math.max(spd, 128)
+                             + " bst=1640 rpm=3900 oil=" + oil + " gbx=" + gbx + " regen=" + (regen >= 2 ? 300 : 0));
+diff --git a/mmi/sim/tests/BlackTest.java b/mmi/sim/tests/BlackTest.java
+new file mode 100644
+index 0000000..41d0f89
+--- /dev/null
++++ b/mmi/sim/tests/BlackTest.java
+@@ -0,0 +1,60 @@
++package local.mibdash;
++
++import java.lang.reflect.Field;
++import java.lang.reflect.Method;
++import java.util.Arrays;
++
++public final class BlackTest {
++    static long sid=2300;
++    public static void main(String[] args) throws Exception {
++        if (Settings.get(Settings.SKIN)!=2) throw new AssertionError("default skin");
++        Screen s=Screen.load();
++        Method parse=Obd.class.getDeclaredMethod("parse",String.class,String.class);
++        parse.setAccessible(true);
++        Field work=Screen.class.getDeclaredField("work");
++        work.setAccessible(true);
++        for (int lang=0;lang<=1;lang++) {
++            Settings.set(Settings.LANG,lang);
++            for (boolean whole:new boolean[]{false,true}) {
++                byte[][] lost=new byte[5][];
++                for(String vals:new String[]{
++                    "disc=1",
++                    "oil=85 cool=90 gbx=80 rpm=2300 bstc=51 iat=40 iat2=41 diff=40 fuel=120 spd=120 volt=1410 knk=-13 rail=150 airp=145 airt=40",
++                    "oil=119 cool=105 gbx=98 rpm=7300 bstc=159 iat=64 iat2=62 spd=96 knk=-65 fuel=700 rail=250",
++                    "rpm=0 spd=0 oil=-15 cool=-10 diff=-20 iat=-15 gbx=-18 fuel=0",
++                    "cool=88 rpm=1100",
++                    "disc=1"
++                }) {
++                    parse.invoke(null,"CMD1 src=check sid="+(++sid)+" n=1 full=1 "+vals,"test");
++                    for(int j=0;j<5;j++) {
++                        int n=s.picture(Screen.ENGINE,j,whole);
++                        if(n<=0)throw new AssertionError("frame missing");
++                        byte[] fr=(byte[])work.get(s);
++                        for(int y=0;y<298;y++)for(int x=0;x<800;x++){
++                            if((x<160||x>=640)&&(fr[y*800+x]&255)>20)
++                                throw new AssertionError("overflow x="+x+" y="+y+" page "+j);
++                        }
++                        for (int y=(j==Screen.CAR_START ? 253 : 249);y<298;y++) for(int x=160;x<640;x++)
++                            if((fr[y*800+x]&255)>20)throw new AssertionError("NAV overlap "+j+" at "+x+","+y);
++                        if (j!=Screen.CAR_START) {
++                            int ink=0;
++                            for(int y=240;y<=248;y++)for(int x=160;x<640;x++)
++                                if ((fr[y*800+x]&255)>40) ink++;
++                            if(ink<100)throw new AssertionError("missing labels "+j);
++                        }
++                        if(vals.startsWith("disc")){
++                            if(lost[j]==null) lost[j]=fr.clone();
++                            else if(!Arrays.equals(fr,lost[j]))throw new AssertionError("retained data on "+j);
++                        }
++                    }
++                }
++                for (int dir:new int[]{1,-1}) for(int page=0;page<4;page++) {
++                    if(!s.slideStart(Screen.ENGINE,page,dir))throw new AssertionError("slide");
++                    int n=0;while(s.slideNext()>=0)n++;
++                    if(n!=9)throw new AssertionError("bad slide");
++                }
++            }
++        }
++        System.out.println("BLACK OK: 120 frames, 2 languages, NAV clearance, safe bounds, disconnect and slides");
++    }
++}
+diff --git a/mmi/sim/tests/HighwayTest.java b/mmi/sim/tests/HighwayTest.java
+new file mode 100644
+index 0000000..123b600
+--- /dev/null
++++ b/mmi/sim/tests/HighwayTest.java
+@@ -0,0 +1,86 @@
++package local.mibdash;
++
++import java.lang.reflect.Field;
++import java.lang.reflect.Method;
++
++/** Desktop regression test. Run with a temporary mibdash.root and real font/skin files. */
++public final class HighwayTest {
++    private static void expect(int actual, int expected) {
++        if (actual != expected) throw new AssertionError(actual + " != " + expected);
++    }
++
++    public static void main(String[] args) throws Exception {
++        if (Root.R == null) throw new IllegalStateException("mibdash.root required");
++        expect(Screen.tripCurrent(89, 110), 81);
++        expect(Screen.tripCurrent(12, 0), 12);
++        expect(Screen.tripCurrent(12, 4), 12);
++        expect(Screen.tripCurrent(12, 5), 240);
++        expect(Screen.tripCurrent(0, 100), 0);
++        expect(Screen.tripCurrent(Trip.NONE, 110), Trip.NONE);
++        expect(Screen.tripCurrent(10, Trip.NONE), Trip.NONE);
++        expect(Screen.tripCurrent(398, 120), 332);
++        expect(Screen.tripAverage(9720, 86400), 113);
++        expect(Screen.tripAverage(50, 499), Trip.NONE);
++        expect(Screen.tripAverage(50, 500), 100);
++        expect(Screen.tripAverage(0, 500), 0);
++        expect(Screen.tripAverage(Trip.NONE, 800), Trip.NONE);
++
++        Method parse = Obd.class.getDeclaredMethod("parse", String.class, String.class);
++        parse.setAccessible(true);
++        int[] totals = new int[2];
++        Trip.liveTotals(totals);
++        expect(totals[0], Trip.NONE);
++        parse.invoke(null, "CMD1 sid=20 n=1 spd=110 fuel=89 oil=90 iat=32 iat2=33 cool=90 gbx=73", "test");
++        Trip.parse("TRIP1 id=12345 dist=86400 fuel=9720");
++        Trip.liveTotals(totals);
++        expect(totals[0], 86400);
++        expect(totals[1], 9720);
++        Screen screen = Screen.load();
++        expect(screen.sampleFlowDisplay(80, 100, 1000), 80);
++        expect(screen.sampleFlowDisplay(150, 100, 1499), 80);
++        expect(screen.sampleFlowDisplay(130, 100, 1500), 130);
++        expect(screen.sampleFlowDisplay(12, 0, 1550), 130);
++        expect(screen.sampleFlowDisplay(12, 0, 2000), 12);
++        expect(screen.sampleFlowDisplay(Trip.NONE, 0, 2010), Trip.NONE);
++        expect(screen.sampleFlowDisplay(60, 100, 2020), 60);
++        expect(screen.sampleFlowDisplay(10, 100, 900), 10);
++        Field work = Screen.class.getDeclaredField("work");
++        work.setAccessible(true);
++        for (int lang = 0; lang < 2; lang++) {
++            Settings.set(Settings.LANG, lang);
++            for (int skin = 0; skin < 3; skin++) {
++                Settings.set(Settings.SKIN, skin);
++                screen.picture(Screen.ENGINE, Screen.CAR_STATS, true);
++                byte[] image = (byte[]) work.get(screen);
++                // The bar must fill before the 8.1 mark and leave its far end dark.
++                if ((image[138 * 800 + 200] & 255) <= (image[138 * 800 + 560] & 255))
++                    throw new AssertionError("current bar missing");
++            }
++        }
++        parse.invoke(null, "CMD1 sid=20 n=2 spd=110 fuel=0", "test");
++        Field lastFlow = Screen.class.getDeclaredField("flowDisplayAt");
++        lastFlow.setAccessible(true);
++        lastFlow.setLong(screen, System.currentTimeMillis() - 500L);
++        screen.picture(Screen.ENGINE, Screen.CAR_STATS, false);
++        byte[] image = (byte[]) work.get(screen);
++        expect(image[138 * 800 + 200], image[138 * 800 + 560]);
++        parse.invoke(null, "CMD1 sid=20 n=3 full=1 disc=1", "test");
++        Trip.liveTotals(totals);
++        expect(totals[0], Trip.NONE);
++        expect(totals[1], Trip.NONE);
++        parse.invoke(null, "CMD1 sid=21 n=1 rpm=900", "test");
++        expect(screen.sampleFlowDisplay(16, 0, 3000), 16);
++        Trip.parse("TRIP1 id=12346 dist=600 fuel=70");
++        parse.invoke(null, "CMD1 sid=22 n=1 rpm=900", "test");
++        expect(screen.sampleFlowDisplay(89, 110, 3001), 81);
++        Trip.liveTotals(totals);
++        expect(totals[0], Trip.NONE);
++        Trip.parse("TRIP1 id=12347 dist=600 fuel=70");
++        Field stamp = Trip.class.getDeclaredField("lastReportMs");
++        stamp.setAccessible(true);
++        stamp.setLong(null, System.currentTimeMillis() - 9000L);
++        Trip.liveTotals(totals);
++        expect(totals[0], Trip.NONE);
++        System.out.println("HIGHWAY OK: calculations, 2 languages, 3 skins, zero, expiry and reconnect");
++    }
++}
+diff --git a/mmi/sim/tests/MotionTest.java b/mmi/sim/tests/MotionTest.java
+new file mode 100644
+index 0000000..49baca0
+--- /dev/null
++++ b/mmi/sim/tests/MotionTest.java
+@@ -0,0 +1,43 @@
++package local.mibdash;
++import java.lang.reflect.*;
++public final class MotionTest {
++    public static void main(String[] args) throws Exception {
++        GaugeMotion g=new GaugeMotion();
++        assert g.sample(0,false,0,0)==0 && !g.moving();
++        assert g.sample(2400,false,10,0)==0 && g.moving();
++        assert g.sample(2400,false,160,0)==1800;
++        assert g.sample(2400,false,310,0)==2400 && !g.moving();
++        assert g.sample(0,false,350,0)==2400;
++        assert g.sample(0,false,500,0)==600;
++        assert g.sample(-1,false,510,0)==-1 && !g.moving();
++        assert g.sample(500,false,530,0)==500;
++        assert g.sample(2380,true,560,0)==2380 && !g.moving();
++        assert g.sample(200,false,570,1)==200;
++        assert g.sample(205,false,580,1)==205 && !g.moving();
++        assert g.sample(1999,false,540,1)==1999 && !g.moving();
++        assert g.sample(200,false,3500,1)==200;
++        Settings.set(Settings.SKIN,2);
++        Screen s=Screen.load();
++        Method m=Obd.class.getDeclaredMethod("parse", String.class,String.class);
++        m.setAccessible(true);
++        m.invoke(null,"CMD1 sid=11 n=1 full=1 rpm=700 bstc=-61 oil=85","test");
++        s.picture(Screen.ENGINE,Screen.CAR_SPORT,true);
++        assert !s.gaugesMoving();
++        m.invoke(null,"CMD1 sid=11 n=2 rpm=5100 bstc=85","test");
++        s.picture(Screen.ENGINE,Screen.CAR_SPORT,false);
++        assert s.gaugesMoving();
++        m.invoke(null,"CMD1 sid=11 n=3 rpm=- bstc=-","test");
++        s.picture(Screen.ENGINE,Screen.CAR_SPORT,false);
++        assert !s.gaugesMoving();
++        m.invoke(null,"CMD1 sid=11 n=4 rpm=3200 bstc=50","test");
++        s.picture(Screen.ENGINE,Screen.CAR_DPF,true);
++        assert !s.gaugesMoving();
++        m.invoke(null,"CMD1 sid=11 n=5 rpm=5000","test");
++        s.picture(Screen.ENGINE,Screen.CAR_DPF,false);
++        assert s.gaugesMoving();
++        m.invoke(null,"CMD1 sid=11 n=6 rpm=7000","test");
++        s.picture(Screen.ENGINE,Screen.CAR_DPF,false);
++        assert !s.gaugesMoving();
++        System.out.println("MOTION OK: 300ms, alerts, no link, clock, source, page and tach");
++    }
++}
+diff --git a/mmi/sim/tests/NaviLabelTest.java b/mmi/sim/tests/NaviLabelTest.java
+new file mode 100644
+index 0000000..f42d5c7
+--- /dev/null
++++ b/mmi/sim/tests/NaviLabelTest.java
+@@ -0,0 +1,45 @@
++package local.mibdash;
++
++import java.lang.reflect.Constructor;
++import java.lang.reflect.Method;
++import java.lang.reflect.Proxy;
++
++public final class NaviLabelTest {
++    public interface Info {
++        void setCurrentStreet(String street);
++        void setTurnToStreet(String street, String next);
++        void setCityName(String city);
++    }
++
++    public static class Cockpit implements Info {
++        String current, turn, next, city;
++        public void setCurrentStreet(String s) { current = s; }
++        public void setTurnToStreet(String s, String t) { turn = s; next = t; }
++        public void setCityName(String s) { city = s; }
++    }
++
++    public static void main(String[] args) throws Exception {
++        Cockpit car = new Cockpit();
++        Constructor<NaviLabel> c = NaviLabel.class.getDeclaredConstructor(Object.class,Class.class);
++        c.setAccessible(true);
++        NaviLabel filter = c.newInstance(car,Info.class);
++        Info nav = (Info) Proxy.newProxyInstance(Info.class.getClassLoader(),new Class[]{Info.class},filter);
++        Method hide = NaviLabel.class.getDeclaredMethod("setHide",boolean.class);
++        hide.setAccessible(true);
++        nav.setCurrentStreet("First");
++        assert "First".equals(car.current);
++        hide.invoke(filter,true);
++        assert "allroad".equals(car.current);
++        nav.setCurrentStreet("Second");
++        nav.setCityName("Town");
++        assert "allroad".equals(car.current) && "".equals(car.city);
++        hide.invoke(filter,false);
++        assert "Second".equals(car.current) && "Town".equals(car.city);
++        hide.invoke(filter,true);
++        nav.setTurnToStreet("Left","Right");
++        assert "allroad".equals(car.current) && "".equals(car.turn) && "".equals(car.next);
++        hide.invoke(filter,false);
++        assert "Left".equals(car.turn) && "Right".equals(car.next);
++        System.out.println("NAV OK: allroad badge, updates, street, city and turn restored");
++    }
++}
+diff --git a/mmi/sim/tests/SourceSwitchTest.java b/mmi/sim/tests/SourceSwitchTest.java
+new file mode 100644
+index 0000000..f25ee95
+--- /dev/null
++++ b/mmi/sim/tests/SourceSwitchTest.java
+@@ -0,0 +1,165 @@
++package local.mibdash;
++
++import java.io.File;
++import java.io.FileOutputStream;
++import java.lang.reflect.Field;
++
++/**
++ * Exhaustive source-switch & UDP validation tests covering Audit #26:
++ *  - P1 #1a: TRIP1 from another device during timeout never mixes with active CMD1 owner
++ *  - P1 #1b: Late TRIP1 from older sid of same device rejected after sid change
++ *  - P1 #2:  Late disc=1 from inactive sender closes its sid without disturbing active owner
++ *  - P2 #3:  Same IP reused by DHCP across ESP32 and Samsung works via src= device ID;
++ *            same device changing IP preserves sid monotonicity; trip.txt reload across devices
++ *  - P2 #4:  Empty string, unknown prefix, empty CMD1, malformed sid/n never activate link
++ */
++public final class SourceSwitchTest {
++    private static void expect(int actual, int expected, String msg) {
++        if (actual != expected) throw new AssertionError(msg + ": " + actual + " != " + expected);
++    }
++
++    private static void expectBool(boolean actual, boolean expected, String msg) {
++        if (actual != expected) throw new AssertionError(msg + ": " + actual + " != " + expected);
++    }
++
++    private static void resetAll() throws Exception {
++        Field f = Obd.class.getDeclaredField("sourceState");
++        f.setAccessible(true);
++        ((java.util.Hashtable) f.get(null)).clear();
++        Field a = Obd.class.getDeclaredField("activeSource");
++        a.setAccessible(true);
++        a.set(null, null);
++        Field asid = Obd.class.getDeclaredField("activeSid");
++        asid.setAccessible(true);
++        asid.setLong(null, Long.MIN_VALUE);
++        Field lp = Obd.class.getDeclaredField("lastPacketMs");
++        lp.setAccessible(true);
++        lp.setLong(null, 0L);
++        Field ld = Obd.class.getDeclaredField("linkDown");
++        ld.setAccessible(true);
++        ld.setBoolean(null, false);
++        Field wh = Obd.class.getDeclaredField("when");
++        wh.setAccessible(true);
++        long[] w = (long[]) wh.get(null);
++        for (int i = 0; i < w.length; i++) w[i] = 0L;
++
++        Field st = Trip.class.getDeclaredField("sourceTrip");
++        st.setAccessible(true);
++        ((java.util.Hashtable) st.get(null)).clear();
++        Trip.invalidateReport();
++    }
++
++    public static void main(String[] args) throws Exception {
++        if (Root.R == null) throw new IllegalStateException("mibdash.root required");
++        Field lastPkt = Obd.class.getDeclaredField("lastPacketMs");
++        lastPkt.setAccessible(true);
++
++        String ipA = "/192.0.2.2";
++        String ipB = "/192.0.2.3";
++        String sameIp = "/192.0.2.10";
++        int[] totals = new int[2];
++
++        // --- Test 1 (Audit #26 P1 #1a): TRIP1 during silence must NOT mix with ESP32 CMD1 ---
++        resetAll();
++        expectBool(Obd.handlePacket("CMD1 sid=2000000001001 n=1 src=esp32c3-A1B2C3 full=1 oil=90 rpm=900", ipB), true, "esp cmd1");
++        expectBool(Obd.handlePacket("TRIP1 id=300000001 src=esp32c3-A1B2C3 sid=2000000001001 dist=1000 time=60 fuel=100", ipB), true, "esp trip1");
++        lastPkt.setLong(null, System.currentTimeMillis() - 5000L); // 5s silence
++        // Phone sends ONLY TRIP1 during silence -> MUST be rejected!
++        expectBool(Obd.handlePacket("TRIP1 id=219500001 src=samsung sid=1797300000001 dist=5555 time=300 fuel=600", ipA), false, "stray trip1 during silence rejected");
++        // ESP32 resumes same sid -> oil 94 must NOT show Samsung's 5555m!
++        expectBool(Obd.handlePacket("CMD1 sid=2000000001001 n=2 src=esp32c3-A1B2C3 oil=94 rpm=920", ipB), true, "esp resumes");
++        expect(Obd.get(Obd.OIL), 94, "esp oil 94");
++        Trip.liveTotals(totals);
++        expect(totals[0], 1000, "esp trip kept (not samsung 5555)");
++
++        // --- Test 2 (Audit #26 P1 #1b): Late TRIP1 from old sid of same device rejected ---
++        expectBool(Obd.handlePacket("CMD1 sid=2000000001002 n=1 src=esp32c3-A1B2C3 full=1 oil=91 rpm=850", ipB), true, "esp new sid");
++        Trip.liveTotals(totals);
++        expect(totals[0], Trip.NONE, "trip cleared on new sid");
++        expectBool(Obd.handlePacket("TRIP1 id=300000001 src=esp32c3-A1B2C3 sid=2000000001001 dist=1120 time=65 fuel=112", ipB), false, "old sid trip1 rejected");
++        Trip.liveTotals(totals);
++        expect(totals[0], Trip.NONE, "old sid trip1 not shown");
++
++        // --- Test 3 (Audit #26 P1 #2): Late disc=1 closes inactive sender's sid ---
++        resetAll();
++        expectBool(Obd.handlePacket("CMD1 sid=2000000002001 n=1 src=esp32c3-A1B2C3 full=1 oil=88 rpm=900", ipB), true, "esp start");
++        lastPkt.setLong(null, System.currentTimeMillis() - 5000L);
++        expectBool(Obd.handlePacket("CMD1 sid=1797300000010 n=1 src=samsung full=1 oil=85 rpm=800", ipA), true, "samsung active");
++        expect(Obd.get(Obd.OIL), 85, "samsung oil");
++        // Late disc=1 from ESP32 while Samsung is active -> does not disturb Samsung, but closes ESP32 sid 2001!
++        expectBool(Obd.handlePacket("CMD1 sid=2000000002001 n=3 src=esp32c3-A1B2C3 full=1 disc=1", ipB), false, "inactive disc ignored for screen");
++        expectBool(Obd.linkAlive(), true, "samsung still alive");
++        expect(Obd.get(Obd.OIL), 85, "samsung oil untouched");
++        // Samsung disconnects
++        expectBool(Obd.handlePacket("CMD1 sid=1797300000010 n=2 src=samsung full=1 disc=1", ipA), true, "samsung disc");
++        expectBool(Obd.linkAlive(), false, "link down after samsung disc");
++        // Late frame n=2 from ESP32's closed sid 2001 MUST NOT revive link!
++        expectBool(Obd.handlePacket("CMD1 sid=2000000002001 n=2 src=esp32c3-A1B2C3 full=1 oil=97 rpm=900", ipB), false, "reordered frame from closed sid rejected");
++        expectBool(Obd.linkAlive(), false, "link stays down");
++        // Repeated disc=1 from closed sid stays rejected
++        expectBool(Obd.handlePacket("CMD1 sid=2000000002001 n=3 src=esp32c3-A1B2C3 full=1 disc=1", ipB), false, "repeated closed disc rejected");
++        // New ESP32 sid 2002 IS accepted
++        expectBool(Obd.handlePacket("CMD1 sid=2000000002002 n=1 src=esp32c3-A1B2C3 full=1 oil=92 rpm=850", ipB), true, "new esp sid accepted");
++        expect(Obd.get(Obd.OIL), 92, "new esp oil");
++
++        // --- Test 4 (Audit #26 P2 #3): Different devices sharing SAME DHCP IP + one device changing IP ---
++        resetAll();
++        expectBool(Obd.handlePacket("CMD1 sid=2000000003001 n=1 src=esp32c3-A1B2C3 full=1 oil=90 rpm=900", sameIp), true, "esp on sameIp");
++        expectBool(Obd.handlePacket("TRIP1 id=300000005 src=esp32c3-A1B2C3 sid=2000000003001 dist=1000 time=60 fuel=100", sameIp), true, "esp trip on sameIp");
++        expectBool(Obd.handlePacket("CMD1 sid=2000000003001 n=2 src=esp32c3-A1B2C3 full=1 disc=1", sameIp), true, "esp disc on sameIp");
++        // Samsung gets the EXACT same DHCP IP with smaller sid and smaller tripId -> MUST succeed!
++        expectBool(Obd.handlePacket("CMD1 sid=1797300000050 n=1 src=samsung full=1 oil=93 rpm=800", sameIp), true, "samsung on sameIp");
++        expect(Obd.get(Obd.OIL), 93, "samsung oil on sameIp");
++        expectBool(Obd.handlePacket("TRIP1 id=219500001 src=samsung sid=1797300000050 dist=5555 time=300 fuel=600", sameIp), true, "samsung trip on sameIp");
++        Trip.liveTotals(totals);
++        expect(totals[0], 5555, "samsung dist on sameIp");
++        // Same ESP32 device moves to a new IP ipB, tries old closed sid 3001 -> STILL rejected!
++        expectBool(Obd.handlePacket("CMD1 sid=1797300000050 n=2 src=samsung full=1 disc=1", sameIp), true, "samsung disc");
++        expectBool(Obd.handlePacket("CMD1 sid=2000000003001 n=3 src=esp32c3-A1B2C3 full=1 oil=99 rpm=900", ipB), false, "closed esp sid rejected even on new IP");
++
++        // --- Test 5 (Audit #26 P2 #4): Empty / malformed / garbage UDP packets never activate link ---
++        resetAll();
++        expectBool(Obd.handlePacket("CMD1 sid=2000000004001 n=1 src=esp32c3-A1B2C3 full=1 oil=90 rpm=900", ipB), true, "esp start");
++        lastPkt.setLong(null, System.currentTimeMillis() - 5000L);
++        expectBool(Obd.linkAlive(), false, "esp timed out");
++        expectBool(Obd.handlePacket("", ipA), false, "empty packet rejected");
++        expectBool(Obd.handlePacket("   ", ipA), false, "blank packet rejected");
++        expectBool(Obd.handlePacket("HELLO world", ipA), false, "unknown prefix rejected");
++        expectBool(Obd.handlePacket("CMD1 sid=1797300000099 n=1 src=samsung", ipA), false, "empty CMD1 rejected");
++        expectBool(Obd.handlePacket("CMD1 sid=bad n=1 src=samsung oil=90", ipA), false, "malformed sid rejected");
++        expectBool(Obd.handlePacket("CMD1 sid=1797300000099 n=bad src=samsung oil=90", ipA), false, "malformed n rejected");
++        expectBool(Obd.linkAlive(), false, "garbage did not revive link");
++        // Valid ESP32 packet still accepted right afterwards
++        expectBool(Obd.handlePacket("CMD1 sid=2000000004001 n=2 src=esp32c3-A1B2C3 oil=95 rpm=900", ipB), true, "valid esp accepted after garbage");
++        expect(Obd.get(Obd.OIL), 95, "esp oil 95");
++
++        // --- Test 6: Simulated JVM restart with trip.txt from ESP32 -> Samsung works even on same IP ---
++        resetAll();
++        File tf = new File(Trip.FILE);
++        tf.getParentFile().mkdirs();
++        FileOutputStream fos = new FileOutputStream(tf);
++        fos.write("TRIP1 id=300000005 src=esp32c3-A1B2C3 sid=2000000003001 dist=1000 time=60 fuel=100\n".getBytes("ASCII"));
++        fos.close();
++        Field loaded = Trip.class.getDeclaredField("loaded");
++        loaded.setAccessible(true);
++        loaded.setBoolean(null, false);
++        expectBool(Obd.handlePacket("CMD1 sid=1797300000099 n=1 src=samsung full=1 oil=89 rpm=800", sameIp), true, "samsung after reboot");
++        expectBool(Obd.handlePacket("TRIP1 id=219500002 src=samsung sid=1797300000099 dist=6200 time=320 fuel=650", sameIp), true, "samsung trip after reboot");
++        Trip.liveTotals(totals);
++        expect(totals[0], 6200, "samsung dist after reboot");
++        expect(totals[1], 650, "samsung fuel after reboot");
++        // Older trip from SAME device (Samsung) is still strictly rejected
++        expectBool(Obd.handlePacket("TRIP1 id=219500001 src=samsung sid=1797300000099 dist=9999 time=500 fuel=999", sameIp), false, "older same-device trip rejected");
++        Trip.liveTotals(totals);
++        expect(totals[0], 6200, "dist unchanged");
++
++        expectBool(Obd.handlePacket("TRIP1 id=219500002 src=samsung dist=9999 time=500 fuel=999", sameIp), false, "tagged trip requires sid");
++        expectBool(Obd.handlePacket("CMD1 src=samsung n=2 oil=44", sameIp), false, "tagged frame requires sid");
++        expectBool(Obd.handlePacket("CMD1 src=samsung sid=1797300000099 oil=44", sameIp), false, "tagged frame requires n");
++        expect(Obd.get(Obd.OIL), 89, "rejected packets cannot overwrite data");
++        expectBool(Obd.handlePacket("CMD1 src=samsung sid=1797300000099 n=2 disc=1", sameIp), true, "close session");
++        expectBool(Obd.handlePacket("CMD1 src=samsung oil=94 rpm=900", sameIp), false, "no downgrade after disconnect");
++        expectBool(Obd.linkAlive(), false, "closed session stays closed");
++        System.out.println("SOURCE SWITCH OK: audits #26 and #27");
++    }
++}
+diff --git a/mmi/sim/tests/SportPageTest.java b/mmi/sim/tests/SportPageTest.java
+new file mode 100644
+index 0000000..8c50877
+--- /dev/null
++++ b/mmi/sim/tests/SportPageTest.java
+@@ -0,0 +1,47 @@
++package local.mibdash;
++import java.net.*;
++import java.lang.reflect.Field;
++public final class SportPageTest {
++    private static void set(String key,Object value) throws Exception {
++        Field f=Obd.class.getDeclaredField(key);
++        f.setAccessible(true);
++        f.set(null,value);
++    }
++    private static void expect(DatagramSocket rx, String expected) throws Exception {
++        DatagramPacket p=new DatagramPacket(new byte[64],64);
++        try {
++            rx.receive(p);
++            String s=new String(p.getData(),0,p.getLength(),"US-ASCII");
++            if (!s.equals(expected)) throw new AssertionError(s+" instead of "+expected);
++        } catch(SocketTimeoutException e) {
++            if (expected!=null) throw e;
++        }
++    }
++    public static void main(String[] args)throws Exception {
++        InetAddress ip=InetAddress.getByName("127.0.0.1");
++        try(DatagramSocket tx=new DatagramSocket(0,ip);DatagramSocket rx=new DatagramSocket(Obd.ESP_PORT,ip)){
++            rx.setSoTimeout(150);
++            set("espAddr",ip); set("socket",tx);
++            if(!Obd.handlePacket("CMD1 src=esp32c3-demo sid=2000000001001 n=1 full=1 rpm=730",ip.toString()))
++                throw new AssertionError("frame");
++            long now=System.currentTimeMillis();
++            Obd.requestPage(0,now);expect(rx,null);
++            Obd.requestPage(1,now);expect(rx,"PAGE 2000000001001 1");
++            Obd.requestPage(1,now+999);expect(rx,null);
++            Obd.requestPage(1,now+1000);expect(rx,"PAGE 2000000001001 1");
++            Obd.requestPage(0,now+1050);expect(rx,"PAGE 2000000001001 0");
++            Obd.requestPage(0,now+1100);expect(rx,null);
++            int[] pages = {Screen.CAR_SPORT,Screen.CAR_STATS,Screen.CAR_ENGINE,Screen.CAR_DPF,Screen.CAR_START};
++            for (int k=0;k<pages.length;k++) {
++                int page=Menu.pollPage(true,pages[k]);
++                assert page==k+1 && Menu.pollPage(false,pages[k])==0;
++                Obd.requestPage(page,now+1200+k*20);
++                expect(rx,"PAGE 2000000001001 "+page);
++            }
++            Obd.requestPage(1,now+6000);expect(rx,null);
++            set("activeSource","samsung");
++            Obd.requestPage(1,System.currentTimeMillis());expect(rx,null);
++            System.out.println("SPORT UDP OK: enter, renew, exit, stale and Samsung");
++        }
++    }
++}
+diff --git a/mmi/sim/tests/SportTest.java b/mmi/sim/tests/SportTest.java
+new file mode 100644
+index 0000000..c2e4922
+--- /dev/null
++++ b/mmi/sim/tests/SportTest.java
+@@ -0,0 +1,41 @@
++package local.mibdash;
++import java.lang.reflect.Field;
++import java.lang.reflect.Method;
++import java.util.Arrays;
++
++public class SportTest {
++    public static void main(String[] args) throws Exception {
++        if (SportDial.position(Trip.NONE,0,8000)!=-1 || SportDial.position(9000,0,8000)!=2400 ||
++            SportDial.position(-110,-100,160)!=0 || SportDial.position(4000,0,8000)!=1200)
++            throw new AssertionError("dial bounds");
++        Screen s=Screen.load();
++        Method parse=Obd.class.getDeclaredMethod("parse",String.class,String.class);
++        parse.setAccessible(true);
++        Field work=Screen.class.getDeclaredField("work");
++        work.setAccessible(true);
++        long sid=10;
++        for(int lang=0;lang<2;lang++) for(int skin=0;skin<3;skin++) {
++            Settings.set(Settings.LANG,lang); Settings.set(Settings.SKIN,skin);
++            parse.invoke(null,"CMD1 sid="+(++sid)+" n=1 full=1 rpm=5838 oil=97 bstc=86 spd=124 rail=199 iat=14 cool=92","test");
++            s.picture(Screen.ENGINE,Screen.CAR_SPORT,true);
++            byte[] live=((byte[])work.get(s)).clone();
++            parse.invoke(null,"CMD1 sid="+sid+" n=2 disc=1 full=1","test");
++            s.picture(Screen.ENGINE,Screen.CAR_SPORT,false);
++            if(Arrays.equals(live,(byte[])work.get(s))) throw new AssertionError("stale");
++            parse.invoke(null,"CMD1 sid="+(++sid)+" n=1 full=1 rpm=0 oil=-15 bstc=-73 spd=0","test");
++            s.picture(Screen.ENGINE,Screen.CAR_SPORT,false);
++        }
++        int last=-1;
++        byte[] yuv=new byte[H264.FRAME_SIZE];
++        for(int angle=0;angle<=2400;angle+=20) {
++            Arrays.fill(yuv,(byte)0);
++            SportDial.paint(yuv,400,142,angle,false);
++            int lit=0;
++            for(int i=H264.Y_SIZE+H264.C_SIZE;i<yuv.length;i++) if((yuv[i]&255)>180) lit++;
++            if(lit+4<last)throw new AssertionError("fill wrapped "+angle);
++            last=lit;
++        }
++        if(last<250)throw new AssertionError("no fill");
++        System.out.println("SPORT OK: arc monotonicity, stale, negative boost, 3 skins, 2 languages");
++    }
++}
+diff --git a/mmi/sim/tests/StartTest.java b/mmi/sim/tests/StartTest.java
+new file mode 100644
+index 0000000..d5df28f
+--- /dev/null
++++ b/mmi/sim/tests/StartTest.java
+@@ -0,0 +1,60 @@
++package local.mibdash;
++
++import java.lang.reflect.Field;
++import java.lang.reflect.Method;
++
++/** Run offline with a temporary mibdash.root and real font/skin files. */
++public final class StartTest {
++    private static Method method(String name, Class<?>... args) throws Exception {
++        Method m = Menu.class.getDeclaredMethod(name, args);
++        m.setAccessible(true);
++        return m;
++    }
++    private static void expect(int expected) throws Exception {
++        int page = (Integer) method("arg").invoke(null);
++        if (page != expected) throw new AssertionError(page + " != " + expected);
++    }
++    public static void main(String[] args) throws Exception {
++        if (Root.R == null) throw new IllegalStateException("mibdash.root required");
++        Method parse = Obd.class.getDeclaredMethod("parse", String.class, String.class);
++        parse.setAccessible(true);
++        Method resume = method("resume");
++        Method click = method("click");
++        Method wheel = method("wheel", int.class);
++        Field loaded = Menu.class.getDeclaredField("lastLoaded");
++        loaded.setAccessible(true);
++        if (Screen.carPos(Screen.CAR_STATS) != 0 || Screen.carPos(Screen.CAR_SPORT) != 1
++                || Screen.carPos(Screen.CAR_ENGINE) != 2
++                || Screen.carPos(Screen.CAR_DPF) != 3 || Screen.carPages() != 4)
++            throw new AssertionError("page order");
++        resume.invoke(null);
++        expect(Screen.CAR_START);
++        if (((String)method("lastLine").invoke(null)).indexOf("car=4") >= 0)
++            throw new AssertionError("saved transient page");
++        String cold = " full=1 rpm=1100 cool=50 oil=-5 gbx=0 diff=-5";
++        parse.invoke(null, "CMD1 n=1 spd=0" + cold, "test");
++        Screen screen = Screen.load();
++        screen.picture(Screen.ENGINE, Screen.CAR_START, true);
++        click.invoke(null);
++        expect(Screen.CAR_STATS);
++        wheel.invoke(null, 1); expect(Screen.CAR_SPORT);
++        wheel.invoke(null, 1); expect(Screen.CAR_ENGINE);
++        wheel.invoke(null, 1); expect(Screen.CAR_DPF);
++        wheel.invoke(null, 1); expect(Screen.CAR_STATS);
++        wheel.invoke(null, -1); expect(Screen.CAR_DPF);
++        resume.invoke(null); expect(Screen.CAR_DPF);
++        click.invoke(null); click.invoke(null); expect(Screen.CAR_STATS);
++        for (int dir : new int[]{1,-1}) {
++            loaded.setBoolean(null, false);
++            resume.invoke(null); expect(Screen.CAR_START);
++            wheel.invoke(null, dir); expect(Screen.CAR_STATS);
++        }
++        loaded.setBoolean(null, false);
++        parse.invoke(null, "CMD1 n=2 spd=12" + cold, "test");
++        resume.invoke(null); expect(Screen.CAR_STATS);
++        loaded.setBoolean(null, false);
++        parse.invoke(null, "CMD1 n=3 full=1 spd=0 rpm=800 oil=90 cool=88 gbx=54 diff=40", "test");
++        resume.invoke(null); expect(Screen.CAR_STATS);
++        System.out.println("START OK: waiting, cold, moving, warm, press, wheel, wrap, resume");
++    }
++}
+diff --git a/mmi/src/local/mibdash/Car.java b/mmi/src/local/mibdash/Car.java
+index b342b1e..fe1e510 100644
+--- a/mmi/src/local/mibdash/Car.java
++++ b/mmi/src/local/mibdash/Car.java
+@@ -16,7 +16,7 @@ final class Car {
+     private static long readAt;
+     private static long stamp = -1;
+     private static boolean manual;
+-    private static boolean petrol;
++    private static boolean petrol = true;
+     private static String engine = "auto";
+ 
+     private Car() {
+@@ -36,7 +36,7 @@ final class Car {
+         stamp = m;
+         String text = Trip.readFile(FILE);
+         manual = has(text, "gearbox=manual");
+-        petrol = has(text, "fuel=petrol");
++        petrol = !has(text, "fuel=diesel");
+         // rc17: engine chosen in GEM; "auto" (not set) = the ESP32 recognises it
+         engine = has(text, "engine=30bitdi") ? "30bitdi" : has(text, "engine=30tdi") ? "30tdi"
+                 : has(text, "engine=20tdi") ? "20tdi" : "auto";
+diff --git a/mmi/src/local/mibdash/GaugeMotion.java b/mmi/src/local/mibdash/GaugeMotion.java
+new file mode 100644
+index 0000000..43ebd7f
+--- /dev/null
++++ b/mmi/src/local/mibdash/GaugeMotion.java
+@@ -0,0 +1,50 @@
++package local.mibdash;
++
++/** Short visual transition, never a source of telemetry or a warning input. */
++final class GaugeMotion {
++    static final int MS = 300;
++    static final long STEP_MS = 60L;
++    private int from = -1;
++    private int target = -1;
++    private long started;
++    private long previous;
++    private int epoch;
++    private boolean moving;
++
++    void reset() {
++        from = target = -1;
++        moving = false;
++    }
++
++    boolean moving() { return moving; }
++
++    private int position(long now) {
++        long elapsed = now - started;
++        if (!moving || elapsed >= MS || elapsed < 0) {
++            moving = false;
++            return target;
++        }
++        // Quadratic ease-out on 0..2400. Elapsed time, not the number of frames.
++        int left = MS - (int)elapsed;
++        return target + (from - target) * left * left / (MS * MS);
++    }
++
++    int sample(int next, boolean urgent, long now, int session) {
++        boolean snap = urgent || next < 0 || target < 0 || epoch != session
++            || now < previous || now - previous > 1500L;
++        epoch = session;
++        previous = now;
++        if (snap) {
++            moving = false;
++            target = next;
++            return target;
++        }
++        if (next != target) {
++            from = position(now);
++            target = next;
++            started = now;
++            moving = Math.abs(from - target) >= 15;
++        }
++        return position(now);
++    }
++}
+diff --git a/mmi/src/local/mibdash/Menu.java b/mmi/src/local/mibdash/Menu.java
+index 0e8d487..aab43b5 100644
+--- a/mmi/src/local/mibdash/Menu.java
++++ b/mmi/src/local/mibdash/Menu.java
+@@ -455,10 +455,14 @@ final class Menu {
+ 
+     /* Short click, HMI event thread, caller holds M. */
+     private static String click() {
++        if (view == ENGINE && carSub == Screen.CAR_START) {
++            carSub = Screen.CAR_STATS;
++            return "click: highway";
++        }
+         if (view == MAIN) {
+             if (mainIdx == Screen.M_CAR) {
+                 view = ENGINE;
+-                carSub = 0;
++                carSub = Screen.CAR_STATS;
+             } else if (mainIdx == Screen.M_PERF) {
+                 view = PERF;
+                 perfLevel = Screen.P_MENU;
+@@ -543,7 +547,15 @@ final class Menu {
+      * something: a run, a question, a result -> that screen's start);
+      * caller holds M. */
+     private static void resume() {
++        boolean firstOpen = !lastLoaded;
+         loadLast();
++        if (firstOpen && Car.petrol()) {
++            mainIdx = Screen.M_CAR;
++            view = ENGINE;
++            carSub = Screen.showStartOnEntry() ? Screen.CAR_START : Screen.CAR_STATS;
++        } else if (view == ENGINE && carSub == Screen.CAR_START) {
++            carSub = Screen.CAR_STATS;
++        }
+         if (view == PERF) {
+             perfLevel = Screen.P_MENU;
+             perfSel = 0;
+@@ -582,7 +594,7 @@ final class Menu {
+             mainIdx = v[1];
+         }
+         if (v[2] >= 0 && v[2] < Screen.CAR_PAGES) {
+-            carSub = v[2] == Screen.CAR_DPF && Car.petrol() ? Screen.CAR_ENGINE : v[2];
++            carSub = v[2];
+         }
+         if (v[3] >= 0 && v[3] < 2) {
+             gamesSel = v[3];
+@@ -600,7 +612,7 @@ final class Menu {
+     /* The place as a LAST line; caller holds M. */
+     private static String lastLine() {
+         StringBuffer b = new StringBuffer(48);
+-        b.append("view=").append(view).append(" main=").append(mainIdx).append(" car=").append(carSub)
++        b.append("view=").append(view).append(" main=").append(mainIdx).append(" car=").append(carSub == Screen.CAR_START ? Screen.CAR_STATS : carSub)
+             .append(" games=").append(gamesSel).append(" set=").append(listLevel == 1 ? listSub : listSel);
+         return b.toString();
+     }
+@@ -757,10 +769,8 @@ final class Menu {
+             return d < 0 ? "roller up: main screen" : "roller down: main screen";
+         }
+         if (view == ENGINE) {
+-            carSub = (carSub + d + Screen.CAR_PAGES) % Screen.CAR_PAGES;
+-            if (carSub == Screen.CAR_DPF && Car.petrol()) {
+-                carSub = (carSub + d + Screen.CAR_PAGES) % Screen.CAR_PAGES;   // beta2: no DPF page
+-            }
++            carSub = carSub == Screen.CAR_START ? Screen.CAR_STATS
++                : (carSub + d + Screen.CAR_PAGES) % Screen.CAR_PAGES;
+             return d < 0 ? "roller up: vehicle data page" : "roller down: vehicle data page";
+         }
+         if (view == GAMES) {
+@@ -806,9 +816,6 @@ final class Menu {
+             return gamesSel;
+         }
+         if (view == ENGINE) {
+-            if (carSub == Screen.CAR_DPF && Car.petrol()) {
+-                carSub = Screen.CAR_ENGINE;   // switched to petrol while on the DPF page
+-            }
+             return carSub;
+         }
+         if (view == TETRIS) {
+@@ -883,6 +890,17 @@ final class Menu {
+         }
+     }
+ 
++    // Protocol codes are independent of the saved page indices and wheel order.
++    static int pollPage(boolean visible, int page) {
++        if (!visible) return 0;
++        if (page == Screen.CAR_SPORT) return 1;
++        if (page == Screen.CAR_STATS) return 2;
++        if (page == Screen.CAR_ENGINE) return 3;
++        if (page == Screen.CAR_DPF) return 4;
++        if (page == Screen.CAR_START) return 5;
++        return 0;
++    }
++
+     static void service() {
+         int target;
+         int arg;
+@@ -956,6 +974,7 @@ final class Menu {
+         if (warnLog != null) {
+             log(warnLog);
+         }
++        Obd.requestPage(pollPage(playerUp && target == ENGINE && Bt.clusterOnNav(), arg), now);
+         naviLabel(playerUp && target >= 0);
+         Settings.save();
+         saveLast();
+@@ -991,7 +1010,8 @@ final class Menu {
+             return;
+         }
+         // main screen to main screen, vehicle data page to page: slide
+-        if ((target == MAIN || target == ENGINE) && sentView == target && arg != sentArg) {
++        if ((target == MAIN || target == ENGINE) && sentView == target && arg != sentArg
++                && !(target == ENGINE && sentArg == Screen.CAR_START)) {
+             int n = target == MAIN ? Screen.MAINS : Screen.carPages();
+             int a = target == MAIN ? arg : Screen.carPos(arg);
+             int sa = target == MAIN ? sentArg : Screen.carPos(sentArg);
+@@ -1042,13 +1062,14 @@ final class Menu {
+             }
+             Game.tick(now);
+         }
+-        boolean viewChange = target != sentView;
++        boolean viewChange = target != sentView ||
++            (target == ENGINE && sentArg == Screen.CAR_START && arg != sentArg);
+         // what the picture shows: redraw when it moves
+         int stamp = Settings.version() * 7919 + arg * 31;
+         if (target == TETRIS) {
+             stamp += Game.version() + (driving() ? 1 << 20 : 0);
+         } else if (target == ENGINE) {
+-            stamp += Obd.packets();
++            stamp += Obd.packets() + Trip.version() * 7;
+         } else if (target == ERR) {
+             stamp += Dtc.version() * 3 + (Screen.standing() ? 1 : 0);
+         } else if (target == MAIN && arg == Screen.M_ERR) {
+@@ -1060,7 +1081,9 @@ final class Menu {
+         } else if (target == MAIN && arg == Screen.M_PERF) {
+             stamp += Perf.version() * 3;
+         }
+-        if (!viewChange && stamp == sentStamp && now - lastSend < HEARTBEAT_MS && now >= lastSend) {
++        if (viewChange) screen.resetGauges();
++        if (!viewChange && stamp == sentStamp && now - lastSend < HEARTBEAT_MS && now >= lastSend
++                && !(target == ENGINE && screen.gaugesMoving())) {
+             return;
+         }
+         try {
+@@ -1101,6 +1124,9 @@ final class Menu {
+             long ms = Game.msToNextTick(System.currentTimeMillis());
+             return ms > 250L ? 250L : ms;
+         }
++        if (sentView == ENGINE && screen != null && screen.gaugesMoving()) {
++            return GaugeMotion.STEP_MS;
++        }
+         if (sentView == ENGINE || sentView == PERF || sentView == WARN) {
+             return 100L; // the ESP32 sends 5 (performance: 10) times a second
+         }
+diff --git a/mmi/src/local/mibdash/NaviLabel.java b/mmi/src/local/mibdash/NaviLabel.java
+index 19305e6..174841d 100644
+--- a/mmi/src/local/mibdash/NaviLabel.java
++++ b/mmi/src/local/mibdash/NaviLabel.java
+@@ -9,15 +9,15 @@ import java.lang.reflect.Proxy;
+ 
+ /*
+  * rc8: while the MIBDash menu is on the cluster's NAV tab, the cockpit's own
+- * street name / road / town box at the bottom of the NAV window stays empty;
+- * it comes back when the menu closes.
++ * street box at the bottom of the NAV window shows the model name;
++ * street information comes back when the menu closes.
+  *
+  * The navigation (de.audi.tghu.navi.app.cluster.ClusterService) sends the
+  * texts to the cockpit through the DSIKOMONavInfo service it keeps in
+  * Navigation.getInstance().getDSIKOMOManager() (private field
+  * "dsiKOMONavInfo"). That service is wrapped in a java.lang.reflect.Proxy:
+- * every call passes on as it is, but while hide is on, setCurrentStreet,
+- * setTurnToStreet and setCityName go out empty; the last real texts are sent
++ * while hide is on, setCurrentStreet carries the badge and the turn and
++ * city fields are cleared. The last real texts are sent
+  * again when hide ends.
+  *
+  * Everything is reflection: the navigation lives in its own OSGi bundle, so
+@@ -29,11 +29,8 @@ import java.lang.reflect.Proxy;
+ public final class NaviLabel implements InvocationHandler {
+ 
+     static final String OFF = Root.f("/mnt/persist/mibdash/navilabel.off");
+-    /* rc10 test (GEM 11-17): 1 empty text ("---" on the cluster), 2 one space,
+-       3/4/5 20/40/80 spaces, 6 40 no-break spaces, 7 20 em spaces - a wide
+-       blank should stretch the box past the dials. */
+-    static final String MODE = Root.f("/mnt/persist/mibdash/navilabel.mode");
+-    private static int mode = 7;   // 1.0: always variant 7 (20 em spaces), chosen in the car 8.12
++    // The AU57x draws a box even for a space. Use its native typography.
++    private static final String BADGE = "allroad";
+     private static final String NAV = "de.audi.tghu.navi.app.Navigation";
+ 
+     private static Object manager;        // the navigation's DSIKOMOManager
+@@ -49,11 +46,7 @@ public final class NaviLabel implements InvocationHandler {
+     private final Method mCurrent;
+     private final Method mTurn;
+     private final Method mCity;
+-    private int hideMode;
+     private volatile boolean hide;
+-    /* An empty street makes the cluster draw "---" (rc8 on the car);
+-       a single space should leave the box blank. */
+-    private static final String BLANK = " ";
+     private String current = "";
+     private String turn = "";
+     private String turn2 = "";
+@@ -84,19 +77,13 @@ public final class NaviLabel implements InvocationHandler {
+             long now = System.currentTimeMillis();
+             if (on && (now - lastCheck > 3000L || now < lastCheck)) {
+                 lastCheck = now;
+-                readMode();
+                 install();
+             }
+             if (handler != null) {
+                 boolean was = handler.hide;
+-                if (on && was && handler.hideMode != mode) {
+-                    handler.setHide(false);
+-                    was = false;
+-                    Menu.log(new StringBuffer("navi label: mode ").append(mode).toString());
+-                }
+                 handler.setHide(on);
+                 if (on != was) {
+-                    Menu.log(on ? new StringBuffer("navi label: street name hidden (mode ").append(mode).append(')').toString()
++                    Menu.log(on ? "navi label: allroad badge active"
+                             : "navi label: street name back");
+                 }
+             }
+@@ -105,11 +92,6 @@ public final class NaviLabel implements InvocationHandler {
+         }
+     }
+ 
+-    private static void readMode() {
+-        // 1.0: the test variants (GEM 11-17 in the release candidates) are gone
+-        mode = 7;
+-    }
+-
+     /* Wraps the navigation's current DSIKOMONavInfo (again after a reconnect). */
+     private static void install() throws Exception {
+         if (manager == null) {
+@@ -225,13 +207,10 @@ public final class NaviLabel implements InvocationHandler {
+         }
+         hide = on;
+         if (on) {
+-            hideMode = mode;
+-            Screen.hintY = hideMode >= 3 ? Screen.HINT_Y_BOX : Screen.HINT_Y0;
+             mTurn.invoke(real, new Object[] {"", ""});
+-            mCurrent.invoke(real, new Object[] {blank()});
++            mCurrent.invoke(real, new Object[] {BADGE});
+             mCity.invoke(real, new Object[] {""});
+         } else {
+-            Screen.hintY = Screen.HINT_Y0;
+             // the same order as ClusterService.setKombiStreetInformation
+             if (turn.length() > 0) {
+                 mTurn.invoke(real, new Object[] {turn, turn2});
+@@ -252,7 +231,7 @@ public final class NaviLabel implements InvocationHandler {
+             if ("setCurrentStreet".equals(name) && a != null && a.length == 1) {
+                 current = a[0] == null ? "" : (String) a[0];
+                 if (hide) {
+-                    a = new Object[] {blank()};
++                    a = new Object[] {BADGE};
+                 }
+             } else if ("setTurnToStreet".equals(name) && a != null && a.length == 2) {
+                 turn = a[0] == null ? "" : (String) a[0];
+@@ -281,26 +260,6 @@ public final class NaviLabel implements InvocationHandler {
+         }
+     }
+ 
+-    private String blank() {
+-        switch (hideMode) {
+-            case 1: return "";
+-            case 3: return fill(' ', 20);
+-            case 4: return fill(' ', 40);
+-            case 5: return fill(' ', 80);
+-            case 6: return fill('\u00A0', 40);
+-            case 7: return fill('\u2003', 20);
+-            default: return BLANK;
+-        }
+-    }
+-
+-    private static String fill(char c, int n) {
+-        char[] b = new char[n];
+-        for (int i = 0; i < n; i++) {
+-            b[i] = c;
+-        }
+-        return new String(b);
+-    }
+-
+     private static void fail(String where, Throwable t) {
+         failed = true;
+         Menu.log(new StringBuffer("navi label: off after an error (").append(where).append("): ").append(String.valueOf(t)).toString());
+diff --git a/mmi/src/local/mibdash/Obd.java b/mmi/src/local/mibdash/Obd.java
+index 1b4a346..c7122b6 100644
+--- a/mmi/src/local/mibdash/Obd.java
++++ b/mmi/src/local/mibdash/Obd.java
+@@ -78,14 +78,32 @@ final class Obd implements Runnable {
+     /* rc3: air temperature after the intercooler (0x77 / 0x68 sensor 2), degC;
+      * IAT is the one before it (0x0F, air drawn in). */
+     static final int IAT2 = 23;
++    /* CREC Stage 2 extensions: sportdiff oil temp (degC), worst knock retard (tenths of deg,
++     * negative e.g. -34 = -3.4 deg), air accumulator pressure (tenths of bar), air compressor
++     * temp (degC), HPFP fuel rail pressure (bar), combined warmup readiness (0..100%). */
++    static final int DIFF = 24;
++    static final int KNK = 25;
++    static final int AIRP = 26;
++    static final int AIRT = 27;
++    static final int RAIL = 28;
++    static final int WUP = 29;
++    static final int BSTC = 30;
+     static final String[] KEYS = {"oil", "cool", "gbx", "bst", "rpm", "spd",
+         "sootc", "soots", "dpfkm", "fill", "regen", "regp", "dpfdp", "egt1", "ash", "egt2", "dpfavg", "dpft", "volt", "regt",
+-        "iat", "fuel", "fille", "iat2"};
++        "iat", "fuel", "fille", "iat2",
++        "diff", "knk", "airp", "airt", "rail", "wup", "bstc"};
+ 
+     private static final Object L = new Object();
+     /* Guarded by L. */
+     private static final int[] value = new int[KEYS.length];
+     private static final long[] when = new long[KEYS.length];
++    /* Per-device session tracking: key = deviceId (src= token or fallback IP),
++     * value = long[4] {lastSid, lastSeq, closed(0/1), closedSid}. */
++    private static final java.util.Hashtable sourceState = new java.util.Hashtable();
++    private static String activeSource;
++    private static long activeSid = Long.MIN_VALUE;
++    private static long lastPacketMs;
++    private static boolean linkDown;
+     private static int packets;
+     private static boolean menuAsked;
+     private static String lastFrom = "";
+@@ -248,6 +266,10 @@ final class Obd implements Runnable {
+             }
+             String text = new String(p.getData(), 0, p.getLength());
+             String from = String.valueOf(p.getAddress());
++            boolean accepted = handlePacket(text, from);
++            if (!accepted) {
++                continue;
++            }
+             synchronized (L) {
+                 espAddr = p.getAddress();
+             }
+@@ -266,59 +288,84 @@ final class Obd implements Runnable {
+                     // next time
+                 }
+             }
+-            if (text.startsWith("TRIP1")) {
+-                try {
+-                    Trip.parse(text);
+-                } catch (Throwable t) {
+-                    log("bad TRIP packet", t);
+-                }
+-                continue;
+-            }
+-            if (text.startsWith("PERF1")) {
+-                try {
+-                    Perf.parse(text);
+-                } catch (Throwable t) {
+-                    log("bad PERF packet", t);
+-                }
+-                continue;
+-            }
+-            if (text.startsWith("DTC1")) {
+-                try {
+-                    Dtc.parse(text);
+-                    log(text.trim());
+-                } catch (Throwable t) {
+-                    log("bad DTC packet", t);
+-                }
+-                continue;
+-            }
+-            noteVersion(text);
+-            int n;
++        }
++        try {
++            s.close();
++        } catch (Throwable t) {
++            // ignore
++        }
++        log("receiver stopped");
++    }
++
++    /* Unified UDP packet entry point (used by run() and tests).
++     * Returns true only when the packet was structurally valid and accepted. */
++    static boolean handlePacket(String text, String from) {
++        if (text == null) {
++            return false;
++        }
++        String trimmed = text.trim();
++        if (trimmed.length() == 0) {
++            return false;
++        }
++        if (trimmed.startsWith("TRIP1 ")) {
+             try {
+-                n = parse(text, from);
++                return Trip.parse(trimmed, from);
+             } catch (Throwable t) {
+-                log("bad packet", t);
+-                continue;
+-            }
+-            boolean ask;
+-            synchronized (L) {
+-                ask = menuAsked;
+-                menuAsked = false;
++                log("bad TRIP packet", t);
++                return false;
+             }
+-            if (ask) {
+-                enableMenu(from);
++        }
++        if (trimmed.startsWith("PERF1 ")) {
++            try {
++                Perf.parse(trimmed);
++                return true;
++            } catch (Throwable t) {
++                log("bad PERF packet", t);
++                return false;
+             }
+-            if (n <= 5 || n % 50 == 0) {
+-                StringBuffer b = new StringBuffer();
+-                b.append('#').append(n).append(" from ").append(from).append(": ").append(text.trim());
+-                log(b.toString());
++        }
++        if (trimmed.startsWith("DTC1 ")) {
++            try {
++                Dtc.parse(trimmed);
++                log(trimmed);
++                return true;
++            } catch (Throwable t) {
++                log("bad DTC packet", t);
++                return false;
+             }
+         }
++        if (!trimmed.startsWith("CMD1 ")) {
++            return false;
++        }
++        int before;
++        synchronized (L) {
++            before = packets;
++        }
++        int n;
+         try {
+-            s.close();
++            n = parse(trimmed, from);
+         } catch (Throwable t) {
+-            // ignore
++            log("bad packet", t);
++            return false;
+         }
+-        log("receiver stopped");
++        if (n == before) {
++            return false;
++        }
++        noteVersion(trimmed);
++        boolean ask;
++        synchronized (L) {
++            ask = menuAsked;
++            menuAsked = false;
++        }
++        if (ask) {
++            enableMenu(from);
++        }
++        if (n <= 5 || n % 50 == 0) {
++            StringBuffer b = new StringBuffer();
++            b.append('#').append(n).append(" from ").append(from).append(": ").append(trimmed);
++            log(b.toString());
++        }
++        return true;
+     }
+ 
+     /* MIBDash: "fw=..." in a CMD1 packet; written to /tmp for the status. */
+@@ -362,6 +409,42 @@ final class Obd implements Runnable {
+         }
+     }
+ 
++    // One-way preference with a short expiry. Only the active tagged ESP
++    // may receive it; a missing reply never blocks rendering or polling.
++    private static long pageSentAt;
++    private static long pageSid = Long.MIN_VALUE;
++    private static int requestedPage;
++
++    static void requestPage(int page, long now) {
++        if (page < 0 || page > 5 || (page == 0 && requestedPage == 0)) return;
++        java.net.InetAddress addr;
++        DatagramSocket sender;
++        long sid;
++        synchronized (L) {
++            if (linkDown || activeSource == null || !activeSource.startsWith("esp32c3-")
++                    || activeSid < 0 || lastPacketMs == 0 || now < lastPacketMs
++                    || now - lastPacketMs > 4500L || espAddr == null || socket == null
++                    || !String.valueOf(espAddr).equals(lastFrom)) {
++                requestedPage = 0;
++                return;
++            }
++            addr = espAddr;
++            sid = activeSid;
++            sender = socket;
++        }
++        if (page == requestedPage && sid == pageSid && now >= pageSentAt && now-pageSentAt < 1000L)
++            return;
++        try {
++            byte[] msg = new StringBuffer("PAGE ").append(sid).append(' ').append(page).toString().getBytes();
++            sender.send(new DatagramPacket(msg,msg.length,addr,ESP_PORT));
++            pageSentAt = now;
++            requestedPage = page;
++            pageSid = sid;
++        } catch (Exception ignored) {
++            // Lost messages expire on the ESP. A visible page renews on the next tick.
++        }
++    }
++
+     /* P5: a command to the ESP32 ("DTC READ"), false if it was never heard. */
+     static boolean sendToEsp(String cmd) {
+         java.net.InetAddress a;
+@@ -386,12 +469,205 @@ final class Obd implements Runnable {
+     }
+ 
+     private static int parse(String text, String from) {
+-        long now = System.currentTimeMillis();
+-        int i = 0;
++        if (text == null) {
++            synchronized (L) {
++                return packets;
++            }
++        }
+         int len = text.length();
++        int p = 0;
++        while (p < len && text.charAt(p) <= ' ') p++;
++        int hdrEnd = p;
++        while (hdrEnd < len && text.charAt(hdrEnd) > ' ') hdrEnd++;
++        if (hdrEnd <= p || !"CMD1".equals(text.substring(p, hdrEnd))) {
++            synchronized (L) {
++                return packets;
++            }
++        }
++        p = hdrEnd;
++        long now = System.currentTimeMillis();
++        // First pass: validate syntax and extract src, sid, n, full=1, disc=1, and verify payload presence.
++        String pktSrc = null;
++        long pktSid = Long.MIN_VALUE;
++        int pktSeq = Integer.MIN_VALUE;
++        boolean isFull = false;
++        boolean isDisc = false;
++        boolean hasUsefulPayload = false;
++        while (p < len) {
++            while (p < len && text.charAt(p) <= ' ') p++;
++            int st = p;
++            while (p < len && text.charAt(p) > ' ') p++;
++            if (p > st) {
++                String tok = text.substring(st, p);
++                int eq = tok.indexOf('=');
++                if (eq > 0 && eq < tok.length() - 1) {
++                    String k = tok.substring(0, eq);
++                    String rv = tok.substring(eq + 1);
++                    if ("src".equals(k)) {
++                        if (rv.length() > 32) {
++                            synchronized (L) {
++                                return packets;
++                            }
++                        }
++                        pktSrc = rv;
++                    } else if ("sid".equals(k)) {
++                        try {
++                            pktSid = Long.parseLong(rv);
++                        } catch (NumberFormatException e) {
++                            synchronized (L) {
++                                return packets; // malformed sid -> reject entire packet
++                            }
++                        }
++                    } else if ("n".equals(k)) {
++                        try {
++                            pktSeq = Integer.parseInt(rv);
++                        } catch (NumberFormatException e) {
++                            synchronized (L) {
++                                return packets; // malformed n -> reject entire packet
++                            }
++                        }
++                    } else if ("full".equals(k) && "1".equals(rv)) {
++                        isFull = true;
++                    } else if ("disc".equals(k) && "1".equals(rv)) {
++                        isDisc = true;
++                    } else if ("menu".equals(k) && "on".equals(rv)) {
++                        hasUsefulPayload = true;
++                    } else {
++                        for (int j = 0; j < KEYS.length; j++) {
++                            if (KEYS[j].equals(k)) {
++                                if ("-".equals(rv) || "NA".equals(rv)) {
++                                    hasUsefulPayload = true;
++                                } else {
++                                    int at = rv.indexOf('@');
++                                    String numStr = at > 0 ? rv.substring(0, at) : rv;
++                                    try {
++                                        Integer.parseInt(numStr);
++                                        if (at > 0) {
++                                            Long.parseLong(rv.substring(at + 1));
++                                        }
++                                        hasUsefulPayload = true;
++                                    } catch (NumberFormatException e) {
++                                        // ignore bad field value
++                                    }
++                                }
++                                break;
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        // Never downgrade a tagged sender to the legacy, address-only protocol.
++        if ((pktSrc != null && (pktSid < 0 || pktSeq < 0)) || (!isDisc && !hasUsefulPayload)) {
++            synchronized (L) {
++                return packets; // empty or unknown-only CMD1 must never mark link alive
++            }
++        }
++        int i = hdrEnd;
++        boolean[] seen = isFull ? new boolean[KEYS.length] : null;
++        String src = pktSrc != null ? pktSrc : (from == null ? "" : from);
+         synchronized (L) {
++            long[] st = (long[]) sourceState.get(src);
++            if (st == null) {
++                st = new long[] {Long.MIN_VALUE, Long.MIN_VALUE, 0L, Long.MIN_VALUE};
++                sourceState.put(src, st);
++            }
++            long srcSid = st[0];
++            int srcSeq = st[1] == Long.MIN_VALUE ? Integer.MIN_VALUE : (int) st[1];
++            boolean srcClosed = st[2] != 0L;
++            long srcClosedSid = st[3];
++
++            boolean ownerAlive = activeSource != null && !linkDown
++                && lastPacketMs > 0 && now >= lastPacketMs && (now - lastPacketMs) <= 4500L;
++            boolean switching = activeSource != null && !activeSource.equals(src);
++
++            // A late disc=1 from an inactive sender ALWAYS closes that sender's sid in its
++            // own state table without disturbing the currently active owner on screen.
++            if (switching && isDisc) {
++                if (pktSid != Long.MIN_VALUE) {
++                    if (srcClosedSid == Long.MIN_VALUE || pktSid > srcClosedSid) {
++                        st[3] = pktSid;
++                    }
++                    if (srcSid == Long.MIN_VALUE || pktSid >= srcSid) {
++                        st[0] = pktSid;
++                        st[2] = 1L;
++                        if (pktSeq != Integer.MIN_VALUE) {
++                            st[1] = pktSeq;
++                        }
++                    }
++                } else {
++                    st[2] = 1L;
++                }
++                return packets;
++            }
++
++            if (switching && ownerAlive) {
++                return packets; // do not let another sender hijack a live session
++            }
++
++            // Reject any packet from an already-closed sid of this sender (even reordered).
++            if (pktSid != Long.MIN_VALUE && srcClosedSid != Long.MIN_VALUE && pktSid <= srcClosedSid) {
++                return packets;
++            }
++            if (srcClosed && pktSid == Long.MIN_VALUE && !isDisc) {
++                // Legacy sender without sid after disc: allow only fresh reset sequence
++                if (pktSeq != Integer.MIN_VALUE && srcSeq != Integer.MIN_VALUE && !(pktSeq <= 2 && srcSeq > 10)) {
++                    return packets;
++                }
++            }
++            if (pktSid != Long.MIN_VALUE) {
++                if (srcSid != Long.MIN_VALUE && pktSid < srcSid) {
++                    return packets; // late packet from older session of this sender
++                }
++                if (srcSid != Long.MIN_VALUE && pktSid > srcSid) {
++                    srcSeq = Integer.MIN_VALUE;
++                }
++            }
++            if (!isDisc && pktSeq != Integer.MIN_VALUE && srcSeq != Integer.MIN_VALUE) {
++                boolean freshReset = (pktSid == Long.MIN_VALUE) && (pktSeq <= 2 && srcSeq > 10);
++                if (!freshReset && pktSeq <= srcSeq) {
++                    return packets; // reordered or duplicate UDP packet
++                }
++            }
++
++            boolean sessionReset = switching || (pktSid != Long.MIN_VALUE && srcSid != Long.MIN_VALUE && pktSid > srcSid);
++            if (sessionReset) {
++                for (int c = 0; c < when.length; c++) {
++                    when[c] = 0;
++                }
++                Screen.resetThermalLatch();
++                Trip.invalidateReport();
++            }
++            if (pktSid != Long.MIN_VALUE) {
++                st[0] = pktSid;
++            }
++            if (pktSeq != Integer.MIN_VALUE) {
++                if (st[1] == Long.MIN_VALUE || sessionReset || pktSeq > st[1]) {
++                    st[1] = pktSeq;
++                }
++            } else if (sessionReset) {
++                st[1] = Long.MIN_VALUE;
++            }
++            activeSource = src;
++            activeSid = pktSid;
+             packets++;
+-            lastFrom = from;
++            lastFrom = from == null ? "" : from;
++            lastPacketMs = now;
++            if (isDisc) {
++                for (int c = 0; c < when.length; c++) {
++                    when[c] = 0;
++                }
++                Screen.resetThermalLatch();
++                Trip.invalidateReport();
++                st[2] = 1L;
++                if (pktSid != Long.MIN_VALUE && (st[3] == Long.MIN_VALUE || pktSid > st[3])) {
++                    st[3] = pktSid;
++                }
++                linkDown = true;
++                return packets;
++            }
++            st[2] = 0L;
++            linkDown = false;
+             while (i < len) {
+                 while (i < len && text.charAt(i) <= ' ') {
+                     i++;
+@@ -410,17 +686,47 @@ final class Obd implements Runnable {
+                         }
+                         for (int j = 0; j < KEYS.length; j++) {
+                             if (KEYS[j].equals(k)) {
+-                                try {
+-                                    value[j] = Integer.parseInt(tok.substring(eq + 1));
+-                                    when[j] = now;
+-                                } catch (NumberFormatException e) {
+-                                    // keep the last good value
++                                String rawVal = tok.substring(eq + 1);
++                                if ("-".equals(rawVal) || "NA".equals(rawVal)) {
++                                    when[j] = 0;
++                                } else {
++                                    try {
++                                        int at = rawVal.indexOf('@');
++                                        long ageMs = 0L;
++                                        String numStr = rawVal;
++                                        if (at > 0) {
++                                            numStr = rawVal.substring(0, at);
++                                            ageMs = Long.parseLong(rawVal.substring(at + 1));
++                                            if (ageMs < 0L) {
++                                                ageMs = 0L;
++                                            }
++                                        }
++                                        int parsed = Integer.parseInt(numStr);
++                                        if (ageMs > limitMs(j)) {
++                                            when[j] = 0;
++                                        } else {
++                                            value[j] = parsed;
++                                            when[j] = now - ageMs;
++                                            if (seen != null) {
++                                                seen[j] = true;
++                                            }
++                                        }
++                                    } catch (NumberFormatException e) {
++                                        // keep the last good value
++                                    }
+                                 }
+                             }
+                         }
+                     }
+                 }
+             }
++            if (seen != null) {
++                for (int c = 0; c < when.length; c++) {
++                    if (!seen[c]) {
++                        when[c] = 0;
++                    }
++                }
++            }
+             return packets;
+         }
+     }
+@@ -452,12 +758,43 @@ final class Obd implements Runnable {
+         }
+     }
+ 
+-    /* For the live page. Integer.MIN_VALUE: not known or older than 3 s. */
++    private static long limitMs(int which) {
++        if (which == RPM || which == SPD || which == BST || which == BSTC) {
++            return 3000L;
++        }
++        if (which == KNK || which == RAIL) {
++            return 4000L;
++        }
++        if (which == IAT || which == IAT2 || which == FUEL) {
++            return 8000L;
++        }
++        if (which == OIL || which == COOL) {
++            return 15000L;
++        }
++        if (which == GBX) {
++            return 22000L;
++        }
++        if (which == VOLT) {
++            return 25000L;
++        }
++        if (which == DIFF || which == AIRP) {
++            return 40000L;
++        }
++        if (which == AIRT) {
++            return 50000L;
++        }
++        if ((which >= SOOTC && which <= DPFKM) || which == DPFT) {
++            return STALE_SLOW_MS;
++        }
++        return STALE_MS;
++    }
++
++    /* For the live page. Integer.MIN_VALUE: not known or stale. */
+     static int get(int which) {
+         long now = System.currentTimeMillis();
+         synchronized (L) {
+             long w = when[which];
+-            long limit = which >= SOOTC && which <= DPFKM || which == DPFT ? STALE_SLOW_MS : STALE_MS;
++            long limit = limitMs(which);
+             if (w == 0 || now - w > limit || now < w) {
+                 return Integer.MIN_VALUE;
+             }
+@@ -465,6 +802,53 @@ final class Obd implements Runnable {
+         }
+     }
+ 
++    /* Only an accepted, currently alive CMD1 owner may supply live TRIP1 stats.
++     * When TRIP1 carries sid=, it must match the active CMD1 sid. */
++    static boolean acceptsTrip(String tripDeviceId, long tripSid) {
++        long now = System.currentTimeMillis();
++        synchronized (L) {
++            if (activeSource == null || linkDown || lastPacketMs == 0
++                    || now < lastPacketMs || (now - lastPacketMs) > 4500L) {
++                return false;
++            }
++            if (tripDeviceId != null && tripDeviceId.length() > 0 && !activeSource.equals(tripDeviceId)) {
++                return false;
++            }
++            if (tripSid != Long.MIN_VALUE && activeSid != Long.MIN_VALUE && tripSid != activeSid) {
++                return false;
++            }
++            return true;
++        }
++    }
++
++    static boolean matchesLiveTrip(String tripDeviceId, long tripSid) {
++        return acceptsTrip(tripDeviceId, tripSid);
++    }
++
++    static boolean linkAlive() {
++        long now = System.currentTimeMillis();
++        synchronized (L) {
++            return lastPacketMs > 0 && !linkDown && now >= lastPacketMs && (now - lastPacketMs) <= 4500L;
++        }
++    }
++
++    static boolean everConnected() {
++        synchronized (L) {
++            return lastPacketMs > 0;
++        }
++    }
++
++    static boolean hasCrec() {
++        synchronized (L) {
++            for (int i = DIFF; i < KEYS.length; i++) {
++                if (when[i] > 0) {
++                    return true;
++                }
++            }
++            return false;
++        }
++    }
++
+     static int packets() {
+         synchronized (L) {
+             return packets;
+diff --git a/mmi/src/local/mibdash/Screen.java b/mmi/src/local/mibdash/Screen.java
+index b182ba7..bfaf5de 100644
+--- a/mmi/src/local/mibdash/Screen.java
++++ b/mmi/src/local/mibdash/Screen.java
+@@ -12,7 +12,7 @@ import java.util.zip.GZIPInputStream;
+  *   MAIN    three main screens (arg 0..2): vehicle data, games, settings;
+  *           each with an icon and a description; the roller slides between
+  *           them (the old screen moves out, the new one in), a click opens
+- *   ENGINE  vehicle data pages (arg: 0 engine, 1 DPF), values from the ESP32
++ *   ENGINE  vehicle data (arg: 0 engine, 1 Stage 2 / DPF, 2 highway)
+  *           (Obd); the roller slides between them, a click goes back
+  *   GAMES   list: Tetris, Back (arg: highlighted row)
+  *   TETRIS  the game; when not running a box with Start / Back (arg)
+@@ -92,23 +92,24 @@ final class Screen {
+     static final int CAR_ENGINE = 0;
+     static final int CAR_DPF = 1;
+     static final int CAR_STATS = 2;
+-    /* beta3: hint line 3 px higher - the cockpit draws its street name label
+-     * over the bottom centre of the NAV window, from about y 253 down. */
+-    static final int HINT_Y0 = 241;
+-    /* rc10: with a wide blank street name (NaviLabel modes 3-7) the cockpit's
+-     * half-transparent box should run past the dials; the hint goes into it. */
+-    static final int HINT_Y_BOX = 270;
+-    static volatile int hintY = HINT_Y0;
++    static final int CAR_SPORT = 3;
++    static final int CAR_START = 4;  // transient, never persisted
++    // Leave the native street / allroad badge area clear from row 253.
++    static final int HINT_Y = 238;
+ 
+-    static final int CAR_PAGES = 3;
++    static final int CAR_PAGES = 4;
+ 
+-    /* beta2: a petrol engine has no DPF page; dots and numbers count 2 pages. */
+     static int carPages() {
+-        return Car.petrol() ? CAR_PAGES - 1 : CAR_PAGES;
++        return CAR_PAGES;
+     }
+ 
+     static int carPos(int page) {
+-        return Car.petrol() && page > CAR_DPF ? page - 1 : page;
++        // Keep legacy carSub values for last.txt and rotate just the presentation.
++        return (page + 2) % CAR_PAGES;
++    }
++
++    private static boolean useStage2Page() {
++        return Car.petrol() || Obd.hasCrec();
+     }
+ 
+     /* Texts, [language][id]: 0 Polish, 1 English. */
+@@ -193,9 +194,9 @@ final class Screen {
+     static final int T_CODE = 97;
+     static final int T_SPORADIC = 98;
+     static final int T_STATS = 99;
+-    static final int T_VMAX = 100;      // 3 tiles: speed, boost, rpm
+-    static final int T_DIST = 103;      // 8 rows: dist, time, avg speed, DPF, avg fuel, fuel, oil, gearbox
+-    static final int T_REGEN_NO = 111;
++    static final int T_TRIP_NOW = 100;
++    static final int T_TRIP_AVG = 101;
++    static final int T_TRIP_TEMP = 102;  // 4 columns. Keep 106..111 reserved for text table compatibility.
+     static final int T_PERF_MAIN = 112;
+     static final int T_PERF_D1 = 113;
+     static final int T_NO_REC = 114;
+@@ -265,7 +266,7 @@ final class Screen {
+             "Silnik i DPF: temperatury, doładowanie, filtr",
+             "Tetris na boku – klocki lecą w prawo",
+             "Kolor akcentu, skórka, język",
+-            "Karty: silnik, DPF, statystyki",
++            "Karty: trasa, silnik, DPF",
+             "Otwórz",
+             "GRY",
+             "Rekord",
+@@ -294,11 +295,8 @@ final class Screen {
+             "Brak zapisanych błędów w tym module",
+             "Moduł", "Kod",
+             "sporadyczny",
+-            "STATYSTYKI",
+-            "PRĘDKOŚĆ MAKS.", "DOŁADOWANIE MAKS.", "OBROTY MAKS.",
+-            "Dystans", "Czas jazdy", "Średnia prędkość", "Wypalanie DPF",
+-            "Średnie spalanie", "Zużyte paliwo", "Olej silnika maks.", "Olej skrzyni maks.",
+-            "nie było",
++            "TRASA", "CHWILOWE", "ŚREDNIE", "DOLOT", "OLEJ", "PŁYN", "S-TRONIC",
++            "", "", "", "", "", "",
+             "OSIĄGI", "0–100, 60–120 km/h i 200 m", "Brak rekordów", "Rekord 0–100: ",
+             "0–100 KM/H", "60–120 KM/H", "200 M",
+             "Start pomiaru", "Kasuj rekordy",
+@@ -325,7 +323,7 @@ final class Screen {
+             "Zgaś silnik i skasuj ponownie",
+             "Silnik i skrzynia kasują błędy tylko przy zgaszonym silniku (zapłon włączony).",
+             "Silnik: temperatury, doładowanie, obroty",
+-            "Karty: silnik, statystyki",
++            "Karty: trasa, silnik, Stage 2",
+             "PAUZA", "klik: wznów   ·   przycisk listy: wyjdź",
+             "TYLKO NA POSTOJU", "Zatrzymaj auto, żeby grać",
+             "przycisk listy: wyjdź",
+@@ -354,7 +352,7 @@ final class Screen {
+             "Engine and DPF: temperatures, boost, filter",
+             "Sideways Tetris – pieces fly to the right",
+             "Accent colour, skin, language",
+-            "Pages: engine, DPF, trip stats",
++            "Pages: highway, engine, DPF",
+             "Open",
+             "GAMES",
+             "Best",
+@@ -383,11 +381,8 @@ final class Screen {
+             "No stored faults in this module",
+             "Module", "Code",
+             "intermittent",
+-            "TRIP STATS",
+-            "TOP SPEED", "MAX BOOST", "MAX RPM",
+-            "Distance", "Driving time", "Average speed", "DPF regeneration",
+-            "Average consumption", "Fuel used", "Max engine oil", "Max gearbox oil",
+-            "none",
++            "HIGHWAY", "CURRENT", "TRIP AVG", "INTAKE", "ENGINE OIL", "COOLANT", "S-TRONIC",
++            "", "", "", "", "", "",
+             "PERFORMANCE", "0–100, 60–120 km/h and 200 m", "No records yet", "Best 0–100: ",
+             "0–100 KM/H", "60–120 KM/H", "200 M",
+             "Start a run", "Clear records",
+@@ -414,7 +409,7 @@ final class Screen {
+             "Switch the engine off and clear again",
+             "Engine and gearbox clear codes only with the engine off (ignition on).",
+             "Engine: temperatures, boost, rpm",
+-            "Pages: engine, trip stats",
++            "Pages: highway, engine, Stage 2",
+             "PAUSED", "click: resume   ·   list button: leave",
+             "ONLY WHEN STOPPED", "Stop the car to play",
+             "list button: leave",
+@@ -440,10 +435,11 @@ final class Screen {
+     private static final int[] C_BLACK_HI = yuv(26, 26, 30);
+     private static final int[] C_BOARD = yuv(7, 9, 15);
+     private static final int[] C_CELL = yuv(16, 20, 30);
+-    private static final int[] C_AMBER = yuv(245, 170, 40);
++    private static final int[] C_AMBER = yuv(255, 165, 20);
+     private static final int[] C_TRACK = yuv(45, 52, 68);
+-    private static final int[] C_GOOD = yuv(110, 210, 120);
+-    private static final int[] C_BAD = yuv(240, 85, 75);
++    private static final int[] C_GOOD = yuv(80, 230, 145);
++    private static final int[] C_BAD = yuv(255, 70, 65);
++    private static final int[] C_COLD = yuv(80, 185, 255);
+     /* Piece colours (I O T S Z J L). */
+     private static final int[][] PIECE = {
+         yuv(60, 200, 230), yuv(240, 210, 60), yuv(180, 90, 220), yuv(90, 210, 100),
+@@ -495,6 +491,15 @@ final class Screen {
+     private int slideDone;
+ 
+     private final H264 enc = new H264();
++    private final GaugeMotion[] gauges = {new GaugeMotion(), new GaugeMotion(), new GaugeMotion()};
++
++    boolean gaugesMoving() {
++        return gauges[0].moving() || gauges[1].moving() || gauges[2].moving();
++    }
++
++    void resetGauges() {
++        for (int i=0; i<gauges.length; i++) gauges[i].reset();
++    }
+     private final int[][] cells = new int[Game.COLS][Game.ROWS];
+     private final int[] numbers = new int[5];
+ 
+@@ -604,8 +609,16 @@ final class Screen {
+     /* The live part of a view, drawn on canvas. */
+     private void values(int view, int arg) {
+         if (view == ENGINE) {
+-            if (arg == CAR_DPF) {
+-                dpfValues();
++            if (arg == CAR_START) {
++                startValues();
++            } else if (arg == CAR_SPORT) {
++                sportValues();
++            } else if (arg == CAR_DPF) {
++                if (useStage2Page()) {
++                    stage2Values();
++                } else {
++                    dpfValues();
++                }
+             } else if (arg == CAR_STATS) {
+                 statsValues();
+             } else {
+@@ -633,10 +646,12 @@ final class Screen {
+         }
+         version += (Car.manual() ? 1 : 0) << 24;   // beta2: car setting changed in GEM
+         version += (Car.petrol() ? 1 : 0) << 25;
++        version += (useStage2Page() ? 1 : 0) << 26;
+         int key = view == TETRIS ? 0 : arg;
+         if (view == baseView && key == baseArg && version == baseVersion) {
+             return false;
+         }
++        resetGauges();
+         int sk = Settings.get(Settings.SKIN);
+         try {
+             loadSkin(sk);
+@@ -653,8 +668,16 @@ final class Screen {
+         if (view == MAIN) {
+             mainBase(arg);
+         } else if (view == ENGINE) {
+-            if (arg == CAR_DPF) {
+-                dpfBase();
++            if (arg == CAR_START) {
++                startBase();
++            } else if (arg == CAR_SPORT) {
++                sportBase();
++            } else if (arg == CAR_DPF) {
++                if (useStage2Page()) {
++                    stage2Base();
++                } else {
++                    dpfBase();
++                }
+             } else if (arg == CAR_STATS) {
+                 statsBase();
+             } else {
+@@ -784,7 +807,7 @@ final class Screen {
+             rect(392, 41, 17, 3, acc, 255);
+         }
+         if (hint >= 0) {
+-            centre(t(hint), F_HINT, 400, hintY, C_HINT);
++            centre(t(hint), F_HINT, 400, HINT_Y, C_HINT);
+         }
+     }
+ 
+@@ -844,68 +867,751 @@ final class Screen {
+         return TILE_X0 + (3 - n) * (TILE_W + TILE_GAP) / 2 + i * (TILE_W + TILE_GAP);
+     }
+ 
++    /* Per-channel thermal hysteresis latch (0=normal, 1=warn, 2=crit), 3 degC release band.
++     * Slots: 0=OIL, 1=COOL, 2=GBX, 3=DIFF, 4=IAT, 5=AIRT. */
++    private static final int[] thermalLatch = new int[6];
++    private static final int HYST_C = 3;
++
++    private static int thermalState(int slot, int v, int warnAbove, int critAbove) {
++        if (v == Integer.MIN_VALUE) {
++            thermalLatch[slot] = 0;
++            return 0;
++        }
++        int prev = thermalLatch[slot];
++        int st;
++        if (v >= critAbove) {
++            st = 2;
++        } else if (prev == 2 && v >= critAbove - HYST_C) {
++            st = 2;
++        } else if (v >= warnAbove) {
++            st = 1;
++        } else if (prev >= 1 && v >= warnAbove - HYST_C) {
++            st = 1;
++        } else {
++            st = 0;
++        }
++        thermalLatch[slot] = st;
++        return st;
++    }
++
++    static void resetThermalLatch() {
++        telemetryEpoch++;
++        for (int i = 0; i < thermalLatch.length; i++) {
++            thermalLatch[i] = 0;
++        }
++    }
++
++    private static int[] thermalZoneColor(int slot, int v, int coldBelow, int warnAbove, int critAbove) {
++        if (v == Integer.MIN_VALUE) {
++            thermalLatch[slot] = 0;
++            return C_TEXT;
++        }
++        int st = thermalState(slot, v, warnAbove, critAbove);
++        if (st == 2) {
++            return C_BAD;
++        }
++        if (st == 1) {
++            return C_AMBER;
++        }
++        if (coldBelow != Integer.MIN_VALUE && v < coldBelow) {
++            return C_COLD;
++        }
++        return C_GOOD;
++    }
++
++    private static int boostHundredths() {
++        int bc = Obd.get(Obd.BSTC);
++        if (bc != Integer.MIN_VALUE) {
++            return bc;
++        }
++        int b = Obd.get(Obd.BST);
++        return b == Integer.MIN_VALUE ? Integer.MIN_VALUE : b * 10;
++    }
++
++    private static int iatMaxValue() {
++        int i1 = Obd.get(Obd.IAT);
++        int i2 = Obd.get(Obd.IAT2);
++        if (i1 == Integer.MIN_VALUE) {
++            return i2;
++        }
++        if (i2 == Integer.MIN_VALUE) {
++            return i1;
++        }
++        return i1 > i2 ? i1 : i2;
++    }
++
++    private static String critReason() {
++        int oilS = thermalState(0, Obd.get(Obd.OIL), 110, 118);
++        int coolS = thermalState(1, Obd.get(Obd.COOL), 100, 108);
++        int gbxS = thermalState(2, Obd.get(Obd.GBX), 95, 105);
++        int diffS = thermalState(3, Obd.get(Obd.DIFF), 90, 105);
++        int iatS = thermalState(4, iatMaxValue(), 50, 60);
++        int airtS = thermalState(5, Obd.get(Obd.AIRT), 85, 105);
++        if (oilS == 2 || coolS == 2 || gbxS == 2 || diffS == 2 || iatS == 2 || airtS == 2) {
++            return "COOL DOWN!";
++        }
++        int knk = Obd.get(Obd.KNK);
++        if (knk != Integer.MIN_VALUE && knk <= -60) {
++            return "KNOCK!";
++        }
++        int airp = Obd.get(Obd.AIRP);
++        if (airp != Integer.MIN_VALUE && airp <= 100) {
++            return "AIR LOW!";
++        }
++        int bstc = boostHundredths();
++        if (bstc != Integer.MIN_VALUE && bstc >= 155) {
++            return "OVERBOOST!";
++        }
++        int volt = Obd.get(Obd.VOLT);
++        if (volt != Integer.MIN_VALUE && volt <= 1180) {
++            return "LOW VOLT!";
++        }
++        if (volt != Integer.MIN_VALUE && volt >= 1520) {
++            return "HIGH VOLT!";
++        }
++        int rail = Obd.get(Obd.RAIL);
++        if (rail != Integer.MIN_VALUE && (rail <= 25 || rail >= 230)) {
++            return "RAIL!";
++        }
++        int rpm = Obd.get(Obd.RPM);
++        if (rpm != Integer.MIN_VALUE && rpm >= 7100) {
++            return "OVER RPM!";
++        }
++        return null;
++    }
++
++    private static String warnReason() {
++        if (thermalState(0, Obd.get(Obd.OIL), 110, 118) == 1) return "WARN OIL";
++        if (thermalState(1, Obd.get(Obd.COOL), 100, 108) == 1) return "WARN COOL";
++        if (thermalState(2, Obd.get(Obd.GBX), 95, 105) == 1) return "WARN GBX";
++        if (thermalState(3, Obd.get(Obd.DIFF), 90, 105) == 1) return "WARN DIFF";
++        if (thermalState(4, iatMaxValue(), 50, 60) == 1) return "WARN IAT";
++        if (thermalState(5, Obd.get(Obd.AIRT), 85, 105) == 1) return "WARN COMP";
++        int knk = Obd.get(Obd.KNK);
++        if (knk != Integer.MIN_VALUE && knk <= -30) return "WARN KNOCK";
++        int airp = Obd.get(Obd.AIRP);
++        if (airp != Integer.MIN_VALUE && airp <= 110) return "WARN AIR";
++        int bstc = boostHundredths();
++        if (bstc != Integer.MIN_VALUE && bstc >= 140) return "WARN BOOST";
++        int volt = Obd.get(Obd.VOLT);
++        if (volt != Integer.MIN_VALUE && (volt <= 1240 || volt >= 1490)) return "WARN VOLT";
++        int rail = Obd.get(Obd.RAIL);
++        if (rail != Integer.MIN_VALUE && (rail <= 35 || rail >= 215)) return "WARN RAIL";
++        int rpm = Obd.get(Obd.RPM);
++        if (rpm != Integer.MIN_VALUE && rpm >= 6600) return "WARN RPM";
++        return null;
++    }
++
++    private static boolean anyCritHazard() {
++        return critReason() != null;
++    }
++
++    private static boolean anyWarnHazard() {
++        return warnReason() != null;
++    }
++
++    private static int nodePct(int v, int base, int target) {
++        if (v <= base) {
++            return 0;
++        }
++        if (v >= target) {
++            return 100;
++        }
++        return (v - base) * 100 / (target - base);
++    }
++
++    /* Fixed-denominator (100) warmup progress across all 4 mandatory thermal nodes.
++     * Never inflates to 100% when a cold/missing sensor drops out; ignores external wup override. */
++    private static int warmupPct() {
++        int oil = Obd.get(Obd.OIL);
++        int cool = Obd.get(Obd.COOL);
++        int gbx = Obd.get(Obd.GBX);
++        int diff = Obd.get(Obd.DIFF);
++        if (oil == Integer.MIN_VALUE && cool == Integer.MIN_VALUE
++                && gbx == Integer.MIN_VALUE && diff == Integer.MIN_VALUE) {
++            return Integer.MIN_VALUE;
++        }
++        int num = 0;
++        if (oil != Integer.MIN_VALUE) {
++            num += nodePct(oil, 0, 80) * 40;
++        }
++        if (cool != Integer.MIN_VALUE) {
++            num += nodePct(cool, 0, 80) * 25;
++        }
++        if (gbx != Integer.MIN_VALUE) {
++            num += nodePct(gbx, 0, 50) * 20;
++        }
++        if (diff != Integer.MIN_VALUE) {
++            num += nodePct(diff, 0, 35) * 15;
++        }
++        return num / 100;
++    }
++
++    private static boolean allThermalPresent() {
++        return Obd.get(Obd.OIL) != Integer.MIN_VALUE
++            && Obd.get(Obd.COOL) != Integer.MIN_VALUE
++            && Obd.get(Obd.GBX) != Integer.MIN_VALUE
++            && Obd.get(Obd.DIFF) != Integer.MIN_VALUE;
++    }
++
++    private static String coldOrMissingLabel() {
++        StringBuffer b = new StringBuffer(28);
++        int oil = Obd.get(Obd.OIL);
++        int cool = Obd.get(Obd.COOL);
++        int gbx = Obd.get(Obd.GBX);
++        int diff = Obd.get(Obd.DIFF);
++        if (oil == Integer.MIN_VALUE || oil < 80) {
++            b.append("OIL");
++        }
++        if (cool == Integer.MIN_VALUE || cool < 80) {
++            if (b.length() > 0) b.append(' ');
++            b.append("COOL");
++        }
++        if (gbx == Integer.MIN_VALUE || gbx < 50) {
++            if (b.length() > 0) b.append(' ');
++            b.append("GBX");
++        }
++        if (diff == Integer.MIN_VALUE || diff < 35) {
++            if (b.length() > 0) b.append(' ');
++            b.append("DIFF");
++        }
++        return b.toString();
++    }
++
++    private void drawWarmupTrackBase(int x1) {
++        panel(TILE_X0, 140, x1, 178, false, false);
++        left("WARMUP", F_SMALL, TILE_X0 + 16, 143, C_DIM);
++        rect(TILE_X0 + 16, 158, 244, 8, C_TRACK, 255);
++    }
++
++    private void drawWarmupBarValues(int x1) {
++        String critMsg = critReason();
++        if (critMsg != null) {
++            rect(TILE_X0 + 16, 158, 244, 8, C_BAD, 255);
++            left("CRIT!", F_UNIT, TILE_X0 + 270, 150, C_BAD);
++            right(critMsg, F_VALUE, x1 - 14, 149, C_BAD);
++            return;
++        }
++        int pct = warmupPct();
++        String warnMsg = warnReason();
++        if (warnMsg != null) {
++            int barW = pct == Integer.MIN_VALUE ? 244 : (244 * pct / 100);
++            rect(TILE_X0 + 16, 158, barW, 8, C_AMBER, 255);
++            left("WARN", F_UNIT, TILE_X0 + 270, 150, C_AMBER);
++            right(warnMsg, F_VALUE, x1 - 14, 149, C_AMBER);
++            return;
++        }
++        if (!Obd.linkAlive()) {
++            if (pct == Integer.MIN_VALUE) {
++                left("--", F_MID, TILE_X0 + 270, 147, C_TEXT);
++                right(Obd.everConnected() ? "NO LINK" : "NO OBD", F_SMALL, x1 - 14, 152, C_DIM);
++            } else {
++                rect(TILE_X0 + 16, 158, 244 * pct / 100, 8, C_COLD, 255);
++                String pl = String.valueOf(pct);
++                left(pl, F_MID, TILE_X0 + 270, 147, C_DIM);
++                left("%", F_VALUE, TILE_X0 + 274 + width(pl, F_MID), 153, C_DIM);
++                right("NO LINK", F_VALUE, x1 - 14, 149, C_DIM);
++            }
++            return;
++        }
++        if (pct == Integer.MIN_VALUE) {
++            left("--", F_MID, TILE_X0 + 270, 147, C_TEXT);
++            right("NO OBD", F_SMALL, x1 - 14, 152, C_DIM);
++            return;
++        }
++        int rpm = Obd.get(Obd.RPM);
++        if (rpm == Integer.MIN_VALUE) {
++            rect(TILE_X0 + 16, 158, 244 * pct / 100, 8, C_COLD, 255);
++            String pr = String.valueOf(pct);
++            left(pr, F_MID, TILE_X0 + 270, 147, C_DIM);
++            left("%", F_VALUE, TILE_X0 + 274 + width(pr, F_MID), 153, C_DIM);
++            right("NO RPM", F_VALUE, x1 - 14, 149, C_DIM);
++            return;
++        }
++        if (rpm < 300) {
++            rect(TILE_X0 + 16, 158, 244 * pct / 100, 8, C_COLD, 255);
++            String p0 = String.valueOf(pct);
++            left(p0, F_MID, TILE_X0 + 270, 147, C_DIM);
++            left("%", F_VALUE, TILE_X0 + 274 + width(p0, F_MID), 153, C_DIM);
++            right("ENG OFF", F_VALUE, x1 - 14, 149, C_DIM);
++            return;
++        }
++        if (!allThermalPresent()) {
++            rect(TILE_X0 + 16, 158, 244 * pct / 100, 8, C_COLD, 255);
++            String p1 = String.valueOf(pct);
++            left(p1, F_MID, TILE_X0 + 270, 147, C_COLD);
++            left("%", F_VALUE, TILE_X0 + 274 + width(p1, F_MID), 153, C_DIM);
++            right("PARTIAL", F_VALUE, x1 - 14, 144, C_COLD);
++            String lim1 = coldOrMissingLabel();
++            if (lim1.length() > 0) {
++                right(lim1, F_SMALL, x1 - 14, 161, C_DIM);
++            }
++            return;
++        }
++        int[] col = pct >= 100 ? C_GOOD : pct >= 35 ? C_AMBER : C_COLD;
++        rect(TILE_X0 + 16, 158, 244 * pct / 100, 8, col, 255);
++        String p = String.valueOf(pct);
++        left(p, F_MID, TILE_X0 + 270, 147, col);
++        left("%", F_VALUE, TILE_X0 + 274 + width(p, F_MID), 153, C_DIM);
++        String st = pct >= 100 ? "WARMED UP" : "GENTLE";
++        right(st, F_VALUE, x1 - 14, 144, col);
++        if (pct < 100) {
++            String lim = coldOrMissingLabel();
++            if (lim.length() > 0) {
++                right(lim, F_SMALL, x1 - 14, 161, C_DIM);
++            }
++        }
++    }
++
++    /* First NAV opening only. A temperature is never a permission to move. */
++    static boolean showStartOnEntry() {
++        if (!Obd.linkAlive()) return true;
++        int speed = Obd.get(Obd.SPD);
++        if (speed > 0) return false;
++        return Obd.get(Obd.RPM) < 300 || !allThermalPresent() || warmupPct() < 100;
++    }
++
++    // Black instruments share fixed header and page tabs; keep the 480 px
++    // aperture and the 48..239 slide window of the actual cluster.
++    private static final int[] B_RULE = yuv(54,60,70);
++    private static final int[] B_IDLE = yuv(135,143,157);
++    private static final int[] B_INK = yuv(0,0,0);
++    private static final int[] B_WHITE = yuv(249,250,253);
++    private static final int[] B_ICE = yuv(90,196,255);
++    private static final int[] B_TEAL = yuv(79,220,164);
++    private static final int[] B_RED = yuv(255,40,55);
++
++    private void speedMark(int x, int y) {
++        int[] c = accent();
++        for (int i=0; i<12; i+=2) {
++            int dx = (10-i)/2;
++            rect(x+dx,y+i,8,2,c,255);
++            rect(x+dx+10,y+i,4,2,c,255);
++        }
++    }
++
++    private void blackHeader(String title, int page) {
++        int w = width(title,F_TITLE);
++        speedMark(400-w/2-19,18);
++        left(title,F_TITLE,400-w/2+6,14,B_WHITE);
++        rect(170,40,460,1,B_RULE,255);
++        if (page == CAR_START) {
++            centre(lang()==1 ? "Turn roller for HIGHWAY" : "Obróć rolkę: TRASA",F_HINT,400,HINT_Y,C_HINT);
++            return;
++        }
++        // F_LABEL ink spans 240..248, between the slide and the NAV badge.
++        // Keep all four captions stationary as the accent moves.
++        int y = CARD_Y1 - 2;
++        int pos = carPos(page);
++        for (int i=0; i<4; i++) {
++            int x = STRIP4[i];
++            String label = i==0 ? t(T_STATS) : i==1 ? "SPORT" : i==2 ? t(T_ENGINE) : "STAGE 2";
++            if (i==pos) {
++                // A compact version of the header mark. No underline against the badge.
++                int left = x - width(label,F_LABEL)/2 - 16;
++                int[] ink = accent();
++                for (int j=0; j<4; j++) {
++                    int dx = left+3-j;
++                    rect(dx,y+3+j*2,5,2,ink,255);
++                    rect(dx+7,y+3+j*2,2,2,ink,255);
++                }
++            }
++            centre(label,F_LABEL,x,y,i==pos ? B_WHITE : B_IDLE);
++        }
++    }
++
++    private void blackInfo(String fallback, boolean live) {
++        int speed = live ? Obd.get(Obd.SPD) : Trip.NONE;
++        if (speed>=0) left(join(number(speed)," km/h"),F_TITLE,171,14,B_WHITE);
++        else left("-- km/h",F_TITLE,171,14,C_DIM);
++        String crit = live ? critReason() : null;
++        String warn = live ? warnReason() : null;
++        if (!live) right("NO LINK",F_TITLE,629,14,C_AMBER);
++        else if (crit!=null) right(crit,F_TITLE,629,14,C_BAD);
++        else if (warn!=null) right(warn,F_TITLE,629,14,C_AMBER);
++        else if (fallback!=null) right(fallback,F_TITLE,629,14,C_TITLE);
++    }
++
++    private int[] blackValue(int v, int[] tint) {
++        return v==Trip.NONE ? B_IDLE : tint==C_GOOD ? B_WHITE : tint;
++    }
++
++    private void smallBar(int x, int y, int total, int pct, int[] tint) {
++        rect(x,y,total,6,C_TRACK,255);
++        int n = (total*pct/100) & ~1;
++        if (n>0) rect(x,y,n,6,tint,255);
++        for (int i=1;i<10;i++) rect(x+((total*i/10)&~1),y,2,6,B_INK,255);
++    }
++
++    private void blackStartRow(int row, String label, int v, int goal, int[] color) {
++        int y=119+29*row;
++        left(label,F_LABEL,172,y+5,C_TITLE);
++        smallBar(286,(y+10)&~1,212,v==Trip.NONE ? 0 : nodePct(v,0,goal),color==C_GOOD ? B_TEAL : color);
++        right(number(v),F_MID,551,y,blackValue(v,color));
++        right(join(join("/ ",number(goal))," °C"),F_VALUE,628,y+5,C_DIM);
++    }
++
++    private void blackStrip(String a,String b,String c,String d) {
++        rect(170,178,460,1,B_RULE,255);
++        for(int i=0;i<4;i++) {
++            centre(i==0?a:i==1?b:i==2?c:d,F_LABEL,STRIP4[i],185,C_DIM);
++            if(i>0) rect(STRIP4[i]-59,190,1,34,B_RULE,255);
++        }
++    }
++
++    private void blackMetric(int cx, String label, String digits, String unit, int[] tint) {
++        centre(label,F_LABEL,cx,55,C_TITLE);
++        int f = width(digits,F_BIG2)+width(unit,F_UNIT)+5>149 ? F_HEAD : F_BIG2;
++        int total=width(digits,f)+5+width(unit,F_UNIT);
++        if ("--".equals(digits)) {
++            centre("--",F_BIG2,cx,74,B_IDLE);
++            return;
++        }
++        left(digits,f,cx-total/2,f==F_BIG2?74:88,tint);
++        right(unit,F_UNIT,cx+(total+1)/2,96,C_DIM);
++    }
++
++    private void blackWarmup(boolean live) {
++        int pct = live ? warmupPct() : Trip.NONE;
++        int rpm = live ? Obd.get(Obd.RPM) : Trip.NONE;
++        boolean complete=live && allThermalPresent();
++        String state = !live ? "NO LINK" : rpm==Trip.NONE ? "NO RPM" : rpm<300 ? "ENG OFF" :
++                       !complete ? "PARTIAL" : pct<100 ? "GENTLE" : "WARMED UP";
++        boolean critical=live && anyCritHazard();
++        if (critical || (live && anyWarnHazard())) {
++            int[] alert = critical ? C_BAD : C_AMBER;
++            rect(172,152,96,2,alert,235);
++            rect(532,152,96,2,alert,235);
++            centre(lang()==1?"CHECK INSTRUMENT CLUSTER":"SPRAWDŹ WSKAŹNIKI", F_LABEL,400,146,alert);
++            return;
++        }
++        int[] c = !live || rpm<300 || !complete ? C_DIM : pct==100 ? B_TEAL : B_ICE;
++        String digits=pct==Trip.NONE ? "--" : join(number(pct),"%");
++        left("WARMUP",F_LABEL,172,146,C_DIM);
++        smallBar(242,150,214,pct==Trip.NONE ? 0:pct,c);
++        right(digits,F_TITLE,516,144,blackValue(pct,c));
++        right(state,F_LABEL,628,146,c);
++    }
++
++    private void blackEngine() {
++        boolean live=Obd.linkAlive();
++        int rpm = live ? Obd.get(Obd.RPM) : Trip.NONE;
++        blackInfo(rpm<0 ? null : join(number(rpm)," rpm"),live);
++        int n = tiles();
++        for (int i=0;i<n;i++) {
++            int x=tileX(i,n)+TILE_W/2;
++            int v=live ? Obd.get(Obd.OIL+i) : Trip.NONE;
++            int target=i==2 ? 50:80;
++            int warn=i==0 ? 110 : i==1 ? 100:95;
++            int crit=i==0 ? 118 : i==1 ? 108:105;
++            int[] color=thermalZoneColor(i,v,target,warn,crit);
++            blackMetric(x,i==2 ? "S-TRONIC":t(T_OIL+i),number(v),t(T_DEGC),blackValue(v,color));
++            int leftX=(x-59)&~1;
++            rect(leftX,124,118,4,C_TRACK,255);
++            if (v!=Trip.NONE) {
++                int len=(118*nodePct(v,0,crit)/100)&~1;
++                if (len>0) rect(leftX,124,len,4,color==C_GOOD?B_TEAL:color,255);
++            }
++            rect(leftX+((118*target/crit)&~1),121,2,10,C_TITLE,255);
++        }
++        blackWarmup(live);
++        int bc=live ? boostHundredths() : Trip.NONE;
++        int air=live ? iatMaxValue() : Trip.NONE;
++        int a=live ? Obd.get(Obd.IAT) : Trip.NONE;
++        int b=live ? Obd.get(Obd.IAT2) : Trip.NONE;
++        int diff=live ? Obd.get(Obd.DIFF) : Trip.NONE;
++        int volt=live ? Obd.get(Obd.VOLT) : Trip.NONE;
++        centre(bc==Trip.NONE?"--":hundredths(bc),F_MID,222,201,blackValue(bc,bc>=155?C_BAD:bc>=140?C_AMBER:B_WHITE));
++        int[] tint=blackValue(air,thermalZoneColor(4,air,Trip.NONE,50,60));
++        String leftBank=number(a), rightBank=number(b);
++        int f=width(leftBank,F_MID)>46 || width(rightBank,F_MID)>46 ? F_UNIT : F_MID;
++        right(leftBank,f,332,f==F_MID?201:204,a==Trip.NONE?B_IDLE:tint);
++        centre("/",F_UNIT,340,205,B_IDLE);
++        left(rightBank,f,348,f==F_MID?201:204,b==Trip.NONE?B_IDLE:tint);
++        centre(number(diff),F_MID,458,201,blackValue(diff,thermalZoneColor(3,diff,35,90,105)));
++        centre(volt==Trip.NONE?"--":tenthsOf(volt,10),F_MID,576,201,blackValue(volt,volt<=1180||volt>=1520?C_BAD:volt<=1240||volt>=1490?C_AMBER:B_WHITE));
++    }
++
++    private void blackStage() {
++        boolean live=Obd.linkAlive();
++        blackInfo("CREC",live);
++        int diff=live ? Obd.get(Obd.DIFF):Trip.NONE;
++        int knk=live ? Obd.get(Obd.KNK):Trip.NONE;
++        int air=live ? Obd.get(Obd.AIRP):Trip.NONE;
++        int rpm=live ? Obd.get(Obd.RPM):Trip.NONE;
++        int rail=live ? Obd.get(Obd.RAIL):Trip.NONE;
++        int comp=live ? Obd.get(Obd.AIRT):Trip.NONE;
++        int fuel=live ? Obd.get(Obd.FUEL):Trip.NONE;
++        int bc=live ? boostHundredths():Trip.NONE;
++        blackMetric(240,"SPORTDIFF",number(diff),t(T_DEGC),blackValue(diff,thermalZoneColor(3,diff,35,90,105)));
++        blackMetric(400,"KNOCK MAX",tenths(knk),"°",knk<=-60?C_BAD:knk<=-30?C_AMBER:B_WHITE);
++        blackMetric(560,"AIR TANK",tenths(air),"bar",air<=100?C_BAD:air<=110?C_AMBER:B_WHITE);
++        int[] rcol=blackValue(rpm,rpm>=7100?C_BAD:rpm>=6600?C_AMBER:B_WHITE);
++        int tach = gauges[0].sample(SportDial.position(rpm,0,8000),rpm>=6600,
++                                    System.currentTimeMillis(),telemetryEpoch);
++        left("RPM",F_LABEL,172,133,C_DIM);
++        right(number(rpm),F_MID,268,125,rcol);
++        for(int i=0;i<40;i++) {
++            int[] col= i>=35 ? B_RED : i>=33 ? C_AMBER : C_TEXT;
++            boolean on=tach>i*60;
++            rect(290+i*8,134,6,12,on?col:i>=33?col:C_TRACK,on||i<33?255:105);
++            if(i%10==0) centre(number(i*200),F_SMALL,290+i*8,149,C_DIM);
++        }
++        centre("8000",F_SMALL,610,149,C_DIM);
++        centre(number(rail),F_MID,222,201,blackValue(rail,rail<=25||rail>=230?C_BAD:rail<=35||rail>=215?C_AMBER:B_WHITE));
++        centre(number(comp),F_MID,340,201,blackValue(comp,thermalZoneColor(5,comp,Trip.NONE,85,105)));
++        centre(tenths(fuel),F_MID,458,201,blackValue(fuel,B_WHITE));
++        centre(bc==Trip.NONE?"--":hundredths(bc),F_MID,576,201,blackValue(bc,bc>=155?C_BAD:bc>=140?C_AMBER:B_WHITE));
++    }
++
++    private void startBase() {
++        if (black()) {
++            blackHeader("START",CAR_START);
++            rect(170,110,460,1,B_RULE,255);
++            return;
++        }
++        centre("START", F_TITLE, 400, 14, C_TITLE);
++        rect(392, 41, 16, 2, accent(), 255);
++        panel(TILE_X0, 54, 637, 118, true, false);
++        panel(TILE_X0, 124, 637, 232, false, false);
++        centre(lang() == 1 ? "click or turn: HIGHWAY   ·   hold: map"
++                           : "klik lub obrót: TRASA   ·   przytrzymaj: mapa", F_HINT, 400, HINT_Y, C_HINT);
++    }
++
++    private void startRow(int row, String label, int value, int target, int slot, int warn, int crit) {
++        int y = 131 + 25 * row;
++        int[] color = thermalZoneColor(slot, value, target, warn, crit);
++        if (black()) {
++            blackStartRow(row,label,value,target,color);
++            return;
++        }
++        left(label, F_LABEL, 179, y + 3, C_DIM);
++        rect(304, y + 8, 186, 6, C_TRACK, 255);
++        if (value != Trip.NONE) {
++            int w = 186 * nodePct(value, 0, target) / 100;
++            if (w > 0) rect(304, y + 8, w, 6, color, 255);
++        }
++        right(number(value), F_MID, 553, y - 3, color);
++        right(join(join("/ ", number(target)), " °C"), F_VALUE, 619, y + 2, C_DIM);
++    }
++
++    private void startValues() {
++        boolean live = Obd.linkAlive();
++        int oil = live ? Obd.get(Obd.OIL) : Trip.NONE;
++        int cool = live ? Obd.get(Obd.COOL) : Trip.NONE;
++        int gbx = live ? Obd.get(Obd.GBX) : Trip.NONE;
++        int diff = live ? Obd.get(Obd.DIFF) : Trip.NONE;
++        int rpm = live ? Obd.get(Obd.RPM) : Trip.NONE;
++        int air = live ? iatMaxValue() : Trip.NONE;
++        boolean en = lang() == 1;
++        String crit = live ? critReason() : null;
++        String warn = live ? warnReason() : null;
++        String title;
++        String note;
++        int[] color;
++        if (!live) {
++            boolean ever = Obd.everConnected();
++            title = ever ? "NO LINK" : (en ? "WAITING FOR OBD" : "OCZEKIWANIE NA OBD");
++            note = ever
++                ? (en ? "OBD signal lost" : "Brak sygnału z modułu OBD")
++                : (en ? "Connecting to OBD adapter" : "Łączenie z modułem OBD");
++            color = C_DIM;
++        } else if (crit != null || warn != null) {
++            title = crit != null ? crit : warn;
++            note = en ? "Check the instrument cluster" : "Sprawdź zestaw wskaźników";
++            color = crit != null ? C_BAD : C_AMBER;
++        } else if (rpm == Trip.NONE || rpm < 300) {
++            title = rpm == Trip.NONE ? "NO RPM" : "ENG OFF";
++            note = en ? "Waiting for engine speed" : "Oczekiwanie na obroty";
++            color = C_DIM;
++        } else if (oil == Trip.NONE || cool == Trip.NONE) {
++            title = en ? "WAITING FOR DATA" : "OCZEKIWANIE NA DANE";
++            note = en ? "Engine temperature unavailable" : "Brak temperatury silnika";
++            color = C_DIM;
++        } else if (oil >= 80 && cool >= 80 && gbx >= 50 && diff >= 35) {
++            title = en ? "WARMED UP" : "ROZGRZANY";
++            note = en ? "All four temperature targets reached" : "Osiągnięto cztery progi temperatury";
++            color = C_GOOD;
++        } else {
++            title = en ? "DRIVE GENTLY" : "JEDŹ ŁAGODNIE";
++            note = en ? "Low revs   ·   Light throttle" : "Niskie obroty   ·   Małe obciążenie";
++            if (gbx == Trip.NONE || diff == Trip.NONE)
++                note = en ? "Drivetrain data incomplete" : "Brak części danych napędu";
++            color = C_COLD;
++        }
++        if (rpm >= 0) left(join(number(rpm), " rpm"), F_TITLE, 170, 14, C_DIM);
++        if (air != Trip.NONE) right(join(join("IAT  ", number(air)), " °C"), F_TITLE, 630, 14, C_DIM);
++        centre(title, F_HEAD, 400, black()?49:59, color);
++        centre(note, F_VALUE, 400, black()?84:93, C_DIM);
++        startRow(0, t(T_OIL), oil, 80, 0, 110, 118);
++        startRow(1, t(T_COOL), cool, 80, 1, 100, 108);
++        startRow(2, "S-TRONIC", gbx, 50, 2, 95, 105);
++        startRow(3, "SPORTDIFF", diff, 35, 3, 90, 105);
++    }
++
+     private void engineBase() {
++        if (black()) {
++            blackHeader(t(T_ENGINE),CAR_ENGINE);
++            blackStrip("BOOST bar","IAT B1/B2 °C","DIFF °C","VOLT V");
++            return;
++        }
+         frame(t(T_ENGINE), carPos(CAR_ENGINE), carPages(), T_HINT_CAR);
+         int n = tiles();
+         for (int i = 0; i < n; i++) {
+             int x = tileX(i, n);
+-            panel(x, 54, x + TILE_W, 178, true, false);
++            panel(x, 54, x + TILE_W, 136, true, false);
+             int cx = x + TILE_W / 2;
+-            if (i > 0) {
+-                centre(t(T_OIL + i), F_LABEL, cx, 64, C_DIM);   // tile 0: label with its value
+-            }
+-            centre(t(T_DEGC), F_UNIT, cx, 152, C_DIM);
++            centre(t(T_OIL + i), F_LABEL, cx, 62, C_DIM);
+         }
+-        panel(TILE_X0, 182, TILE_X0 + 3 * TILE_W + 2 * TILE_GAP, 232, false, false);
+-        int[] lab = {T_BOOST, T_RPM, airPair() ? T_IAT_STRIP : T_AIR_STRIP, T_VOLT};   // rc4: one or two air temperatures
++        int x1 = TILE_X0 + 3 * TILE_W + 2 * TILE_GAP;
++        drawWarmupTrackBase(x1);
++        panel(TILE_X0, 182, x1, 232, false, false);
++        String[] lab = {"BOOST bar", "IAT B1/B2", "DIFF C", "VOLT V"};
+         for (int i = 0; i < 4; i++) {
+-            centre(t(lab[i]), F_SMALL, STRIP4[i], 186, C_DIM);
++            centre(lab[i], F_SMALL, STRIP4[i], 186, C_DIM);
+             if (i > 0) {
+                 rect((STRIP4[i - 1] + STRIP4[i]) / 2, 190, 1, 37, C_SEP, 255);
+             }
+         }
+     }
+ 
+-    /* Column centres of the engine strip (boost, rpm, speed, voltage). */
++    /* Column centres of the engine strip. */
+     private static final int[] STRIP4 = {222, 340, 458, 576};
+ 
++    private void drawBigTile(int cx, String val, String unit, int[] col) {
++        if ("--".equals(val)) {
++            centre(val, F_BIG2, cx, 78, C_TEXT);
++            return;
++        }
++        int w = width(val, F_BIG2) + 4 + width(unit, F_UNIT);
++        int x = cx - w / 2;
++        left(val, F_BIG2, x, 78, col);
++        left(unit, F_UNIT, x + width(val, F_BIG2) + 4, 100, C_DIM);
++    }
++
+     private void engineValues() {
++        if (black()) { blackEngine(); return; }
+         int n = tiles();
++        int[] cold = {80, 80, 50};
++        int[] warn = {110, 100, 95};
++        int[] crit = {118, 108, 105};
+         for (int i = 0; i < n; i++) {
+             int cx = tileX(i, n) + TILE_W / 2;
+             int v = Obd.get(Obd.OIL + i);
+-            if (i == 0) {
+-                centre(t(T_OIL), F_LABEL, cx, 64, C_DIM);   // rc1: always oil (intake air has its own place)
+-            }
+-            centre(number(v), F_BIG, cx, 80, C_TEXT);
++            drawBigTile(cx, number(v), t(T_DEGC), thermalZoneColor(i, v, cold[i], warn[i], crit[i]));
+         }
+-        int b = Obd.get(Obd.BST);
++        int x1 = TILE_X0 + 3 * TILE_W + 2 * TILE_GAP;
++        drawWarmupBarValues(x1);
++
++        int bc = boostHundredths();
+         String boost;
+-        if (b == Integer.MIN_VALUE) {
++        if (bc == Integer.MIN_VALUE) {
+             boost = "--";
+         } else {
+-            int a = b < 0 ? -b : b;
++            int a = bc < 0 ? -bc : bc;
+             StringBuffer s = new StringBuffer(8);
+-            if (b < 0) {
++            if (bc < 0) {
+                 s.append('-');
+             }
+-            s.append(a / 10).append('.').append(a % 10);
++            s.append(a / 100).append('.');
++            int frac = a % 100;
++            if (frac < 10) {
++                s.append('0');
++            }
++            s.append(frac);
+             boost = s.toString();
+         }
+-        centre(boost, F_MID, STRIP4[0], 200, C_TEXT);
+-        centre(number(Obd.get(Obd.RPM)), F_MID, STRIP4[1], 200, C_TEXT);
+-        // rc3: two air temperatures in one cell: before / after the intercooler
+-        // (F_MID has digits only: two numbers, the slash in the label font)
+-        if (airPair()) {
+-            centre(number(Obd.get(Obd.IAT)), F_MID, STRIP4[2] - 30, 200, C_TEXT);
+-            centre("/", F_LABEL, STRIP4[2], 206, C_DIM);
+-            centre(number(Obd.get(Obd.IAT2)), F_MID, STRIP4[2] + 30, 200, C_TEXT);
++        int[] bstCol = bc == Integer.MIN_VALUE ? C_TEXT : bc >= 155 ? C_BAD : bc >= 140 ? C_AMBER : C_TEXT;
++        centre(boost, F_MID, STRIP4[0], 200, bstCol);
++
++        int iat1 = Obd.get(Obd.IAT);
++        int iat2 = Obd.get(Obd.IAT2);
++        int iatMax = iatMaxValue();
++        int iatSt = thermalState(4, iatMax, 50, 60);
++        int[] iatCol = iatMax == Integer.MIN_VALUE ? C_TEXT : iatSt == 2 ? C_BAD : iatSt == 1 ? C_AMBER : C_TEXT;
++        if (iat1 != Integer.MIN_VALUE && iat2 != Integer.MIN_VALUE) {
++            centre(number(iat1), F_MID, STRIP4[1] - 28, 200, iatCol);
++            centre("/", F_LABEL, STRIP4[1], 206, C_DIM);
++            centre(number(iat2), F_MID, STRIP4[1] + 28, 200, iatCol);
+         } else {
+-            centre(number(Obd.get(Obd.IAT)), F_MID, STRIP4[2], 200, C_TEXT);
++            centre(number(iatMax), F_MID, STRIP4[1], 200, iatCol);
+         }
++
++        int diff = Obd.get(Obd.DIFF);
++        centre(number(diff), F_MID, STRIP4[2], 200, thermalZoneColor(3, diff, 35, 90, 105));
++
+         int u = Obd.get(Obd.VOLT);
+-        centre(u == Integer.MIN_VALUE ? "--" : tenthsOf(u, 10), F_MID, STRIP4[3], 200,
+-            u != Integer.MIN_VALUE && (u < 1200 || u > 1500) ? C_AMBER : C_TEXT);
++        int[] uCol = u == Integer.MIN_VALUE ? C_TEXT : (u <= 1180 || u >= 1520) ? C_BAD : (u <= 1240 || u >= 1490) ? C_AMBER : C_TEXT;
++        centre(u == Integer.MIN_VALUE ? "--" : tenthsOf(u, 10), F_MID, STRIP4[3], 200, uCol);
++    }
++
++    private void stage2Base() {
++        if (black()) {
++            blackHeader("STAGE 2 / AIR",CAR_DPF);
++            blackStrip("RAIL bar","COMP °C","FUEL l/h","BOOST bar");
++            return;
++        }
++        frame("STAGE 2 / AIR", carPos(CAR_DPF), carPages(), T_HINT_CAR);
++        String[] hdr = {"SPORTDIFF", "KNOCK MAX", "AIR TANK"};
++        for (int i = 0; i < 3; i++) {
++            int x = TILE_X0 + i * (TILE_W + TILE_GAP);
++            panel(x, 54, x + TILE_W, 136, true, false);
++            centre(hdr[i], F_LABEL, x + TILE_W / 2, 62, C_DIM);
++        }
++        int x1 = TILE_X0 + 3 * TILE_W + 2 * TILE_GAP;
++        drawWarmupTrackBase(x1);
++        panel(TILE_X0, 182, x1, 232, false, false);
++        String[] lab = {"RAIL bar", "COMP C", "FUEL l/h", "RPM"};
++        for (int i = 0; i < 4; i++) {
++            centre(lab[i], F_SMALL, STRIP4[i], 186, C_DIM);
++            if (i > 0) {
++                rect((STRIP4[i - 1] + STRIP4[i]) / 2, 190, 1, 37, C_SEP, 255);
++            }
++        }
++    }
++
++    private void stage2Values() {
++        if (black()) { blackStage(); return; }
++        int diff = Obd.get(Obd.DIFF);
++        drawBigTile(TILE_X0 + TILE_W / 2, number(diff), t(T_DEGC), thermalZoneColor(3, diff, 35, 90, 105));
++
++        int knk = Obd.get(Obd.KNK);
++        String knkStr;
++        if (knk == Integer.MIN_VALUE) {
++            knkStr = "--";
++        } else {
++            int ak = knk < 0 ? -knk : knk;
++            StringBuffer kb = new StringBuffer(8);
++            if (knk < 0) {
++                kb.append('-');
++            }
++            kb.append(ak / 10).append('.').append(ak % 10);
++            knkStr = kb.toString();
++        }
++        int[] knkCol = knk == Integer.MIN_VALUE ? C_TEXT : knk <= -60 ? C_BAD : knk <= -30 ? C_AMBER : C_GOOD;
++        drawBigTile(TILE_X0 + TILE_W + TILE_GAP + TILE_W / 2, knkStr, "\u00b0", knkCol);
++
++        int airp = Obd.get(Obd.AIRP);
++        int[] airCol = airp == Integer.MIN_VALUE ? C_TEXT : airp <= 100 ? C_BAD : airp <= 110 ? C_AMBER : C_GOOD;
++        drawBigTile(TILE_X0 + 2 * (TILE_W + TILE_GAP) + TILE_W / 2, tenths(airp), "bar", airCol);
++
++        int x1 = TILE_X0 + 3 * TILE_W + 2 * TILE_GAP;
++        drawWarmupBarValues(x1);
++
++        int rail = Obd.get(Obd.RAIL);
++        int[] railCol = rail == Integer.MIN_VALUE ? C_TEXT : (rail <= 25 || rail >= 230) ? C_BAD : (rail <= 35 || rail >= 215) ? C_AMBER : C_TEXT;
++        centre(number(rail), F_MID, STRIP4[0], 200, railCol);
++
++        int airt = Obd.get(Obd.AIRT);
++        int compSt = thermalState(5, airt, 85, 105);
++        int[] compCol = airt == Integer.MIN_VALUE ? C_TEXT : compSt == 2 ? C_BAD : compSt == 1 ? C_AMBER : C_TEXT;
++        centre(number(airt), F_MID, STRIP4[1], 200, compCol);
++
++        centre(tenths(Obd.get(Obd.FUEL)), F_MID, STRIP4[2], 200, C_TEXT);
++
++        int rpm = Obd.get(Obd.RPM);
++        int[] rpmCol = rpm == Integer.MIN_VALUE ? C_TEXT : rpm >= 7100 ? C_BAD : rpm >= 6600 ? C_AMBER : C_TEXT;
++        centre(number(rpm), F_MID, STRIP4[3], 200, rpmCol);
+     }
+ 
+     /* DPF page: soot calculated / measured (manufacturer data, later), the
+@@ -1045,7 +1751,7 @@ final class Screen {
+                 left(lines[i], F_VALUE, x, 124 + i * 18, C_DIM);
+             }
+         }
+-        centre(t(T_W_HINT), F_HINT, 400, hintY, C_HINT);
++        centre(t(T_W_HINT), F_HINT, 400, HINT_Y, C_HINT);
+     }
+ 
+     private void warnValues(int arg) {
+@@ -1076,97 +1782,233 @@ final class Screen {
+         }
+     }
+ 
+-    /* -------------------------------------------------- trip statistics */
++    /* Highway page. CMD1 fuel is decilitres/hour, TRIP1 fuel is millilitres. */
++    private static final int BAR_X = 184;
++    private static final int BAR_W = 432;
++    private static final int BAR_Y = 134;
++    private static final int MIN_ROAD_SPEED = 5;
++    private static final int MIN_TRIP_METRES = 500;
++    private final int[] tripTotals = new int[2];
++    private static final long FLOW_DISPLAY_MS = 500L;
++    private static volatile int telemetryEpoch;
++    private int flowEpoch;
++    private long flowDisplayAt;
++    private int displayedFlow = Trip.NONE;
++    private boolean displayedHourly;
++
++    /* Hold the number, unit and bar together. Never hold a missing reading. */
++    int sampleFlowDisplay(int flow, int speed, long now) {
++        int next = tripCurrent(flow, speed);
++        int epoch = telemetryEpoch;
++        if (flowEpoch != epoch || next == Trip.NONE || displayedFlow == Trip.NONE ||
++                now < flowDisplayAt || now - flowDisplayAt >= FLOW_DISPLAY_MS) {
++            flowEpoch = epoch;
++            displayedFlow = next;
++            displayedHourly = speed >= 0 && speed < MIN_ROAD_SPEED;
++            flowDisplayAt = now;
++        }
++        return displayedFlow;
++    }
++
++    private void sportBase() {
++        if (black()) blackHeader("SPORT",CAR_SPORT);
++        else frame("SPORT", carPos(CAR_SPORT), carPages(), T_HINT_CAR);
++        if (!black()) {
++            SportDial.face(canvas,240);
++            SportDial.face(canvas,400);
++            SportDial.face(canvas,560);
++        }
++        rect(177, 200, 446, 1, C_SEP, 200);
++    }
++
++    private void sportReading(int x, String label, String unit, int value, int low, int high,
++                              boolean decimal, int[] color) {
++        centre(label, F_TITLE, x, 50, C_TITLE);
++        int end = gauges[(x-240)/160].sample(SportDial.position(value,low,high),
++            color==C_AMBER || color==C_BAD, System.currentTimeMillis(), telemetryEpoch);
++        SportDial.paint(canvas, x, 142, end, color==C_COLD);
++        String digits = value == Trip.NONE ? "--" : decimal ? hundredths(value) : number(value);
++        int face = width(digits, F_BIG2) <= 105 ? F_BIG2 : F_HEAD;
++        centre(digits, face, x, face == F_BIG2 ? 111 : 123, value==Trip.NONE ? C_DIM : color);
++        centre(unit, F_UNIT, x, 160, C_DIM);
++    }
++
++    private void sportDetail(int x, String label, int value, String unit, int[] color) {
++        String digits = number(value);
++        if (value!=Trip.NONE) digits = join(digits,unit);
++        if (width(label,F_LABEL)+8+width(digits,F_TITLE)>148 && x==240) {
++            label = lang()==1 ? "COOLANT" : "PŁYN";
++        }
++        int total=width(label,F_LABEL)+8+width(digits,F_TITLE);
++        left(label,F_LABEL,x-total/2,215,C_DIM);
++        right(digits,F_TITLE,x+(total+1)/2,212,value==Trip.NONE ? C_DIM : color);
++    }
++
++    private void sportValues() {
++        boolean live = Obd.linkAlive();
++        int speed = live ? Obd.get(Obd.SPD) : Trip.NONE;
++        int oil = live ? Obd.get(Obd.OIL) : Trip.NONE;
++        int boost = live ? boostHundredths() : Trip.NONE;
++        int rpm = live ? Obd.get(Obd.RPM) : Trip.NONE;
++        int intake = live ? iatMaxValue() : Trip.NONE;
++        int cool = live ? Obd.get(Obd.COOL) : Trip.NONE;
++        int rail = live ? Obd.get(Obd.RAIL) : Trip.NONE;
++        if (black()) blackInfo("STAGE 2",live);
++        else {
++            if (speed >= 0) left(join(number(speed), " km/h"), F_TITLE, 219, 14, C_TEXT);
++            String alarm = live ? critReason() : null;
++            String warn = live ? warnReason() : null;
++            if (!live) right("NO LINK", F_TITLE, 630, 14, C_DIM);
++            else if (alarm != null) right(alarm, F_TITLE, 630, 14, C_BAD);
++            else if (warn != null) right(warn, F_TITLE, 630, 14, C_AMBER);
++            else right("STAGE 2", F_TITLE, 630, 14, C_DIM);
++        }
++        int[] oilColor = thermalZoneColor(0,oil,80,110,118);
++        sportReading(240, t(T_OIL), t(T_DEGC), oil, 0, 140, false, oilColor==C_GOOD ? C_TEXT : oilColor);
++        sportReading(400, "BOOST", "bar", boost, -100, 160, true,
++            boost>=155 ? C_BAD : boost>=140 ? C_AMBER : C_TEXT);
++        sportReading(560, "ENGINE SPEED", "rpm", rpm, 0, 8000, false,
++            rpm>=7100 ? C_BAD : rpm>=6600 ? C_AMBER : C_TEXT);
++        int[] cc=thermalZoneColor(1,cool,80,100,108);
++        int[] ic=thermalZoneColor(4,intake,Trip.NONE,50,60);
++        sportDetail(240, t(T_COOL), cool, t(T_DEGC), cc==C_GOOD ? C_TEXT : cc);
++        sportDetail(400, "IAT", intake, t(T_DEGC), ic==C_GOOD ? C_TEXT : ic);
++        sportDetail(560, "RAIL", rail, " bar",
++            rail<=25 || rail>=230 ? C_BAD : rail<=35 || rail>=215 ? C_AMBER : C_TEXT);
++    }
+ 
+     private void statsBase() {
+-        frame(t(T_STATS), carPos(CAR_STATS), carPages(), T_HINT_CAR);
+-        for (int i = 0; i < 3; i++) {
+-            int x = TILE_X0 + i * (TILE_W + TILE_GAP);
+-            panel(x, 54, x + TILE_W, 126, true, false);
+-            centre(t(T_VMAX + i), F_LABEL, x + TILE_W / 2, 60, C_DIM);
++        if (black()) {
++            blackHeader(t(T_STATS),CAR_STATS);
++            rect(400,59,1,56,B_RULE,255);
++            centre(t(T_TRIP_AVG), F_LABEL, 514, 55, B_ICE);
++            blackStrip(t(T_TRIP_TEMP),t(T_TRIP_TEMP+1),t(T_TRIP_TEMP+2),t(T_TRIP_TEMP+3));
++            return;
+         }
+-        int x1 = TILE_X0 + 3 * TILE_W + 2 * TILE_GAP;
+-        panel(TILE_X0, 130, x1, 232, false, false);
+-        rect(400, 136, 1, 90, C_SEP, 255);
+-        for (int r = 0; r < 4; r++) {
+-            int y = 136 + r * 24;
+-            if (r < 3 || !Car.petrol()) {
+-                left(t(T_DIST + r), F_VALUE, TILE_X0 + 14, y + 2, C_DIM);
+-            }
+-            if (r < 3 || !Car.manual()) {
+-                left(t(T_DIST + 4 + r), F_VALUE, 414, y + 2, C_DIM);
+-            }
+-            if (r < 3) {
+-                rect(TILE_X0 + 14, y + 22, 400 - TILE_X0 - 28, 1, C_TRACK, 255);
+-                rect(414, y + 22, x1 - 428, 1, C_TRACK, 255);
+-            }
++        frame(t(T_STATS), carPos(CAR_STATS), carPages(), T_HINT_CAR);
++        panel(TILE_X0, 54, 637, 176, true, false);
++        rect(400, 64, 1, 53, C_SEP, 255);
++        centre(t(T_TRIP_AVG), F_LABEL, 514, 61, C_COLD);
++        panel(TILE_X0, 182, 637, 232, false, false);
++        for (int i = 0; i < 4; i++) {
++            centre(t(T_TRIP_TEMP + i), F_SMALL, STRIP4[i], 186, C_DIM);
++            if (i > 0) rect(STRIP4[i] - 59, 190, 1, 35, C_SEP, 255);
+         }
+     }
+ 
+-    private void statsValues() {
+-        int x1 = TILE_X0 + 3 * TILE_W + 2 * TILE_GAP;
+-        int b = Trip.get(Trip.BST);
+-        String[] big = {
+-            number(Trip.get(Trip.VMAX)),
+-            b == Trip.NONE ? "--" : hundredths(b < 0 ? 0 : b / 10),
+-            number(Trip.get(Trip.RPM)),
+-        };
+-        String[] units = {"km/h", "bar", "/min"};
+-        for (int i = 0; i < 3; i++) {
+-            int cx = TILE_X0 + i * (TILE_W + TILE_GAP) + TILE_W / 2;
+-            int w = width(big[i], F_BIG2) + 4 + width(units[i], F_UNIT);
+-            int x = cx - w / 2;
+-            left(big[i], F_BIG2, x, 74, C_TEXT);
+-            left(units[i], F_UNIT, x + width(big[i], F_BIG2) + 4, 96, C_DIM);
+-        }
+-        int dist = Trip.get(Trip.DIST);
+-        int time = Trip.get(Trip.TIME);
+-        int fuel = Trip.get(Trip.FUEL);
+-        int regen = Trip.get(Trip.REGEN);
+-        String[] v = new String[8];
+-        v[0] = dist == Trip.NONE ? "--" : join(tenthsOf(dist, 100), " km");
+-        if (time == Trip.NONE) {
+-            v[1] = "--";
+-        } else {
+-            StringBuffer tm = new StringBuffer(16);
+-            int m = time / 60;
+-            tm.append(m / 60).append(" h ");
+-            if (m % 60 < 10) {
+-                tm.append('0');
++    /* Values and scale positions use tenths, rounded once for both displays. */
++    static int tripCurrent(int flow, int speed) {
++        if (flow < 0 || speed < 0) return Trip.NONE;
++        if (speed < MIN_ROAD_SPEED) return flow;
++        long value = ((long) flow * 100L + speed / 2) / speed;
++        return value <= 99999L ? (int) value : Trip.NONE;
++    }
++
++    static int tripAverage(int ml, int metres) {
++        if (ml < 0 || metres < MIN_TRIP_METRES) return Trip.NONE;
++        long value = ((long) ml * 1000L + metres / 2) / metres;
++        return value <= 99999L ? (int) value : Trip.NONE;
++    }
++
++    private void tripReading(int cx, int value, String unit, int[] color) {
++        String digits = tenths(value);
++        if (black()) {
++            int face=width(digits,F_BIG)+width(unit,F_VALUE)+6<=212 ? F_BIG : width(digits,F_BIG2)+width(unit,F_VALUE)+6<=212 ? F_BIG2:F_MID;
++            int total=width(digits,face)+6+width(unit,F_VALUE);
++            left(digits,face,cx-total/2,face==F_BIG?68:face==F_BIG2?80:95,value==Trip.NONE?B_IDLE:color==C_COLD?B_ICE:B_WHITE);
++            right(unit,F_VALUE,cx+(total+1)/2,104,C_DIM);
++            return;
++        }
++        int font = width(digits, F_BIG2) > 136 ? F_MID : F_BIG2;
++        int w = width(digits, font) + 6 + width(unit, F_UNIT);
++        int x = cx - w / 2;
++        left(digits, font, x, font == F_BIG2 ? 74 : 92, value == Trip.NONE ? C_DIM : color);
++        left(unit, F_UNIT, x + width(digits, font) + 6, 96, C_DIM);
++    }
++
++    private static int scalePixels(int value, int limit) {
++        if (value <= 0) return 0;
++        if (value >= limit) return BAR_W;
++        return (value * BAR_W + limit / 2) / limit;
++    }
++
++    private void drawConsumptionBar(int current, int average, boolean hourly) {
++        int limit = hourly ? 50 : 300;
++        int major = hourly ? 10 : 50;
++        int len = scalePixels(current, limit);
++        rect(BAR_X, BAR_Y, BAR_W, 10, C_TRACK, 255);
++        if (len > 0) rect(BAR_X, BAR_Y, len, 10, C_TEXT, 255);
++        for (int v = 0; v <= limit; v += 10) {
++            int x = BAR_X + scalePixels(v, limit);
++            if (v % major == 0) {
++                rect(x, BAR_Y + 11, 1, 6, C_LINE, 255);
++                centre(String.valueOf(v / 10), F_LABEL, x, BAR_Y + 19, C_DIM);
++            } else {
++                rect(x, BAR_Y + 11, 1, 3, C_SEP, 255);
+             }
+-            tm.append(m % 60).append(" min");
+-            v[1] = tm.toString();
+         }
+-        v[2] = dist == Trip.NONE || time == Trip.NONE || time < 60 ? "--"
+-            : join(String.valueOf((int) ((long) dist * 36L / 10L / time)), " km/h");
+-        if (regen == Trip.NONE) {
+-            v[3] = "--";
+-        } else if (regen < 30) {
+-            v[3] = t(T_REGEN_NO);
+-        } else {
+-            v[3] = join(String.valueOf((regen + 30) / 60), " min");
++        if (current != Trip.NONE) {
++            rect(BAR_X + (len & ~1) - 2, BAR_Y - 2, 4, 14, accent(), 255);
++            if (current > limit) left(">", F_VALUE, BAR_X + BAR_W + 5, BAR_Y - 4, C_TEXT);
+         }
+-        v[4] = fuel == Trip.NONE || dist == Trip.NONE || dist < 500 ? "--"
+-            : join(tenthsOf((int) ((long) fuel * 1000L / dist), 1), " l/100 km");
+-        v[5] = fuel == Trip.NONE ? "--" : join(hundredths(fuel / 10), " l");
+-        v[6] = degrees(Trip.get(Trip.OIL));
+-        v[7] = degrees(Trip.get(Trip.GBX));
+-        for (int r = 0; r < 4; r++) {
+-            int y = 136 + r * 24;
+-            if (r < 3 || !Car.petrol()) {
+-                right(v[r], F_TITLE, 386, y, C_TEXT);
+-            }
+-            if (r < 3 || !Car.manual()) {
+-                right(v[4 + r], F_TITLE, x1 - 14, y, C_TEXT);
++        // Never compare litres per hour to litres per 100 km on a single axis.
++        if (!hourly && average != Trip.NONE && average <= limit) {
++            // Even edges keep the pointer coloured on the 4:2:0 canvas.
++            int x = BAR_X + (scalePixels(average, limit) & ~1);
++            rect(x - 4, BAR_Y - 2, 8, 14, C_PANEL, 255);
++            rect(x - 2, BAR_Y - 2, 4, 14, C_COLD, 255);
++            for (int i = 0; i < 4; i++) {
++                rect(x - 8 + 2 * i, BAR_Y - 10 + 2 * i, 16 - 4 * i, 2, C_COLD, 255);
+             }
+         }
+-        if (regen != Trip.NONE && regen >= 30 && !Car.petrol()) {
+-            right(v[3], F_TITLE, 386, 136 + 3 * 24, C_AMBER);
++    }
++
++    private void tripTemperature(int column, int value, int[] color) {
++        int x = STRIP4[column];
++        if (value == Trip.NONE) {
++            centre("--", F_MID, x, 200, C_DIM);
++            return;
+         }
++        String v = number(value);
++        if (black()) color=blackValue(value,color);
++        int w = width(v, F_MID) + 3 + width(t(T_DEGC), F_VALUE);
++        left(v, F_MID, x - w / 2, 200, color);
++        left(t(T_DEGC), F_VALUE, x - w / 2 + width(v, F_MID) + 3, 207, C_DIM);
+     }
+ 
+-    private String degrees(int v) {
+-        return v == Trip.NONE ? "--" : join(String.valueOf(v), " °C");
++    private void statsValues() {
++        boolean live = Obd.linkAlive();
++        int speed = live ? Obd.get(Obd.SPD) : Trip.NONE;
++        int flow = live ? Obd.get(Obd.FUEL) : Trip.NONE;
++        int current = sampleFlowDisplay(flow, speed, System.currentTimeMillis());
++        boolean hourly = displayedHourly;
++        Trip.liveTotals(tripTotals);
++        int dist = live ? tripTotals[0] : Trip.NONE;
++        int average = tripAverage(tripTotals[1], dist);
++        int iat = live ? iatMaxValue() : Trip.NONE;
++        int oil = live ? Obd.get(Obd.OIL) : Trip.NONE;
++        int cool = live ? Obd.get(Obd.COOL) : Trip.NONE;
++        int gbx = live ? Obd.get(Obd.GBX) : Trip.NONE;
++
++        if (black()) blackInfo(dist>=0 ? join(tenthsOf(dist,100)," km") : null,live);
++        else {
++            if (speed >= 0) left(join(number(speed), " km/h"), F_TITLE, 219, 14, C_TEXT);
++            String crit = live ? critReason() : null;
++            String warn = live ? warnReason() : null;
++            if (!live) right("NO LINK", F_TITLE, 630, 14, C_DIM);
++            else if (crit != null) right(crit, F_TITLE, 630, 14, C_BAD);
++            else if (warn != null) right(warn, F_TITLE, 630, 14, C_AMBER);
++            else if (dist >= 0) right(join(tenthsOf(dist, 100), " km"), F_TITLE, 630, 14, C_DIM);
++        }
++        centre(t(T_TRIP_NOW), F_LABEL, 286, black()?55:61, C_TEXT);
++        tripReading(286, current, hourly ? "l/h" : "l/100 km", C_TEXT);
++        tripReading(514, average, "l/100 km", C_COLD);
++        drawConsumptionBar(current, average, hourly);
++
++        tripTemperature(0, iat, thermalZoneColor(4, iat, Trip.NONE, 50, 60));
++        tripTemperature(1, oil, thermalZoneColor(0, oil, 80, 110, 118));
++        tripTemperature(2, cool, thermalZoneColor(1, cool, 80, 100, 108));
++        tripTemperature(3, gbx, thermalZoneColor(2, gbx, 50, 95, 105));
+     }
+ 
+     private static String join(String a, String b) {
+@@ -1344,7 +2186,7 @@ final class Screen {
+                 centre(below, F_SMALL, cx, 214, bc);
+             }
+         }
+-        centre(t(st == Perf.DONE || st == Perf.NO_ESP ? T_HINT_DONE : T_HINT_RUN), F_HINT, 400, hintY, C_HINT);
++        centre(t(st == Perf.DONE || st == Perf.NO_ESP ? T_HINT_DONE : T_HINT_RUN), F_HINT, 400, HINT_Y, C_HINT);
+     }
+ 
+     /* ------------------------------------------------------ fault codes */
+@@ -1839,7 +2681,7 @@ final class Screen {
+         centre(String.valueOf(numbers[1]), F_MID, 566, 130, C_TEXT);
+         centre(String.valueOf(numbers[2]), F_MID, 566, 180, C_TEXT);
+         if (st == Game.RUNNING) {
+-            centre(t(T_HINT_GAME), F_HINT, 400, hintY, C_HINT);
++            centre(t(T_HINT_GAME), F_HINT, 400, HINT_Y, C_HINT);
+             return;
+         }
+         boolean drive = Menu.driving();
+@@ -1854,14 +2696,14 @@ final class Screen {
+             if (drive) {
+                 centre(t(T_DRIVE), F_TITLE, pcx, py0 + 12, C_AMBER);
+                 centre(t(T_DRIVE2), F_SMALL, pcx, py0 + 44, C_DIM);
+-                centre(t(T_LEAVE_HINT), F_HINT, 400, hintY, C_HINT);
++                centre(t(T_LEAVE_HINT), F_HINT, 400, HINT_Y, C_HINT);
+             } else {
+                 centre(t(T_PAUSE), F_TITLE, pcx, py0 + 26, C_TEXT);
+-                centre(t(T_PAUSE_HINT), F_HINT, 400, hintY, C_HINT);
++                centre(t(T_PAUSE_HINT), F_HINT, 400, HINT_Y, C_HINT);
+             }
+             return;
+         }
+-        centre(t(drive ? T_DRIVE2 : T_HINT_LIST), F_HINT, 400, hintY, drive ? C_AMBER : C_HINT);
++        centre(t(drive ? T_DRIVE2 : T_HINT_LIST), F_HINT, 400, HINT_Y, drive ? C_AMBER : C_HINT);
+         int boxW = 272;
+         int boxH = st == Game.OVER ? 146 : 116;
+         int bx = BX + (Game.COLS * CELL - boxW) / 2;
+diff --git a/mmi/src/local/mibdash/Settings.java b/mmi/src/local/mibdash/Settings.java
+index 31af592..fac7bc2 100644
+--- a/mmi/src/local/mibdash/Settings.java
++++ b/mmi/src/local/mibdash/Settings.java
+@@ -8,7 +8,7 @@ import java.io.FileOutputStream;
+  * The user's choices from the settings page: accent colour, skin, language.
+  * Kept in /mnt/persist/mibdash/settings.txt, three lines "accent=0" etc.,
+  * written only when a choice changes (from the probe thread, see save()).
+- * A missing or broken file gives the defaults (red, Audi, Polish).
++ * A missing or broken file gives the defaults (red, pure black, English).
+  *
+  * Java 1.2 class library and language only (the unit's J9).
+  */
+@@ -29,7 +29,7 @@ final class Settings {
+ 
+     private static final Object S = new Object();
+     /* Guarded by S. */
+-    private static final int[] value = new int[3];
++    private static final int[] value = {0, 2, 1};
+     private static int version;
+     private static boolean dirty;
+     private static boolean loaded;
+diff --git a/mmi/src/local/mibdash/SportDial.java b/mmi/src/local/mibdash/SportDial.java
+new file mode 100644
+index 0000000..d36ee56
+--- /dev/null
++++ b/mmi/src/local/mibdash/SportDial.java
+@@ -0,0 +1,96 @@
++package local.mibdash;
++
++/** Shared polar mesh. No trigonometry or allocations while drawing live frames. */
++final class SportDial {
++    private static final int R = 72;
++    private static final int SWEEP = 2400; // tenths of a degree
++    private static final int[] PIXEL = new int[6000];
++    private static int count;
++    private static final int[] FACE = Screen.yuv(9, 13, 21);
++    private static final int[] TRACK = Screen.yuv(76, 85, 102);
++    private static final int[] TICK = Screen.yuv(167, 177, 192);
++    private static final int[] HAND = Screen.yuv(255, 250, 237);
++    private static final int[] SHADOW = Screen.yuv(15, 19, 29);
++    private static final int[][] RED = new int[32][];
++    private static final int[][] BLUE = new int[32][];
++
++    static {
++        for (int i = 0; i < RED.length; i++) {
++            RED[i] = Screen.yuv(218+i, 19+i, 46-i/2);
++            BLUE[i] = Screen.yuv(19+i, 129+i*2, 232+i/2);
++        }
++        // Pack centre-relative position, radius (1/4 px) and angle in 32 bits.
++        for (int y = -R; y <= 39; y++) {
++            for (int x = -R; x <= R; x++) {
++                int square = x*x + y*y;
++                if (square < 53*53 || square > R*R) continue;
++                int angle = (int)Math.floor(1200.5 + Math.atan2(x, -y)*1800.0/Math.PI);
++                if (angle < -24 || angle > SWEEP+24) continue;
++                int radius = (int)(Math.sqrt(square)*4 + 0.5) - 212;
++                PIXEL[count++] = ((y+R)*146 + x+R) | (radius<<14) | (((angle+24)/2)<<21);
++            }
++        }
++    }
++
++    private SportDial() {}
++
++    static int position(int value, int low, int high) {
++        if (value == Trip.NONE) return -1;
++        if (value <= low) return 0;
++        if (value >= high) return SWEEP;
++        return ((value-low)*SWEEP + (high-low)/2)/(high-low);
++    }
++
++    private static void put(byte[] dst, int x, int y, int[] color, int alpha) {
++        int p = y * H264.W + x;
++        int old = dst[p] & 255;
++        dst[p] = (byte)(old + (color[0]-old)*alpha/255);
++        if ((x&1) != 0 || (y&1) != 0) return;
++        int u = H264.Y_SIZE + (y/2)*(H264.W/2) + x/2;
++        int v = u + H264.C_SIZE;
++        old = dst[u] & 255;
++        dst[u] = (byte)(old+(color[1]-old)*alpha/255);
++        old = dst[v] & 255;
++        dst[v] = (byte)(old+(color[2]-old)*alpha/255);
++    }
++
++    static void face(byte[] dst, int cx) {
++        // Static fade behind the instruments keeps the skin grid off the digits.
++        for (int y = -68; y < 56; y++) {
++            for (int x = -68; x <= 68; x++) {
++                int inside = 68*68 - y*y - x*x;
++                if (inside <= 0) continue;
++                int alpha = Math.min(200, Math.min(inside / 5, (56-y)*6));
++                put(dst, cx+x, 142+y, FACE, alpha);
++            }
++        }
++    }
++
++    // Draw on top of the freshly copied base. Centres stay within the 480 px NAV window.
++    static void paint(byte[] dst, int cx, int cy, int end, boolean cold) {
++        int[][] tint = cold ? BLUE : RED;
++        for (int i = 0; i < count; i++) {
++            int pt = PIXEL[i];
++            int pos = pt & 16383;
++            int r = ((pt >>> 14) & 127) + 212;
++            int a = (pt >>> 21)*2 - 24;
++            int x = cx + pos % 146 - R;
++            int y = cy + pos / 146 - R;
++            int d = end < 0 ? 5000 : Math.abs(a-end);
++            if (d < 21 && r >= 218 && r <= 284) {
++                put(dst,x,y,d < 13 ? HAND : SHADOW, d < 10 ? 255 : 220);
++            } else if (a>=0 && a<=SWEEP) {
++                if (r>=241 && r<=267) {
++                    int edge = r<254 ? r-240 : 268-r;
++                    int opacity = edge>=4 ? 255 : 63*edge;
++                    boolean lit = a<end;
++                    put(dst,x,y,lit ? tint[a*31/SWEEP] : TRACK, opacity);
++                } else if (r>=220 && r<235) {
++                    int gap = Math.abs((a+100)%200-100);
++                    if (gap<=7 && (r>=226 || (a+100)/200%3==0))
++                        put(dst,x,y,TICK, gap<=4 ? 205 : 90);
++                }
++            }
++        }
++    }
++}
+diff --git a/mmi/src/local/mibdash/Trip.java b/mmi/src/local/mibdash/Trip.java
+index cbfb6b7..e28c539 100644
+--- a/mmi/src/local/mibdash/Trip.java
++++ b/mmi/src/local/mibdash/Trip.java
+@@ -41,7 +41,40 @@ final class Trip {
+     private static final Object T = new Object();
+     /* Guarded by T. */
+     private static final int[] value = new int[KEYS.length];
++    /* Per-device last trip state: key = deviceId (src= or fallback IP), value = int[3] {id, time, dist}. */
++    private static final java.util.Hashtable sourceTrip = new java.util.Hashtable();
++    private static String liveSource;
++    private static long liveSid = Long.MIN_VALUE;
++    private static long lastReportMs;
+     private static boolean loaded;
++
++    /* Only show totals confirmed by the active CMD1 owner and its current session. */
++    static void liveTotals(int[] out) {
++        String ls;
++        long lsid;
++        int dist;
++        int fuel;
++        boolean fresh;
++        synchronized (T) {
++            long elapsed = System.currentTimeMillis() - lastReportMs;
++            fresh = lastReportMs != 0 && elapsed >= 0 && elapsed <= 8000L;
++            ls = liveSource;
++            lsid = liveSid;
++            dist = value[DIST];
++            fuel = value[FUEL];
++        }
++        boolean live = fresh && Obd.matchesLiveTrip(ls, lsid);
++        out[0] = live ? dist : NONE;
++        out[1] = live ? fuel : NONE;
++    }
++
++    static void invalidateReport() {
++        synchronized (T) {
++            lastReportMs = 0;
++            liveSource = null;
++            liveSid = Long.MIN_VALUE;
++        }
++    }
+     private static int version;
+     private static boolean dirty;
+     private static int savedId = NONE;
+@@ -64,18 +97,72 @@ final class Trip {
+         }
+     }
+ 
+-    /* A "TRIP1 ..." packet. */
+-    static void parse(String text) {
++    /* A "TRIP1 ..." packet (legacy 1-arg wrapper). */
++    static boolean parse(String text) {
++        return parse(text, "");
++    }
++
++    /* A "TRIP1 ..." packet tagged with its UDP sender address.
++     * Ownership is strictly determined by Obd's active CMD1 owner and sid. */
++    static boolean parse(String text, String from) {
++        if (text == null) {
++            return false;
++        }
++        String trimmed = text.trim();
++        if (!trimmed.startsWith("TRIP1 ")) {
++            return false;
++        }
+         int[] v = new int[KEYS.length];
+         for (int i = 0; i < v.length; i++) {
+             v[i] = NONE;
+         }
+-        read(text, v);
++        read(trimmed, v);
+         if (v[ID] == NONE) {
+-            return;
++            return false;
++        }
++        String pktSrc = readToken(trimmed, "src=");
++        String sidTok = readToken(trimmed, "sid=");
++        if (pktSrc.length() > 0 && sidTok.length() == 0) return false;
++        long pktSid = Long.MIN_VALUE;
++        if (sidTok.length() > 0) {
++            try {
++                pktSid = Long.parseLong(sidTok);
++                if (pktSid < 0) return false;
++            } catch (NumberFormatException e) {
++                return false; // malformed sid
++            }
++        }
++        String devId = pktSrc.length() > 0 ? pktSrc : (from == null ? "" : from);
++        if (!Obd.acceptsTrip(devId, pktSid)) {
++            return false;
+         }
+         synchronized (T) {
+             load();
++            int[] prev = (int[]) sourceTrip.get(devId);
++            if (prev != null) {
++                if (prev[0] != NONE && v[ID] < prev[0]) {
++                    return false; // reject late TRIP1 from an older trip of this device
++                }
++                if (prev[0] != NONE && v[ID] == prev[0]) {
++                    if (prev[1] != NONE && v[TIME] != NONE && v[TIME] < prev[1]) {
++                        return false; // reject reordered older TRIP1 within same trip
++                    }
++                    if (prev[2] != NONE && v[DIST] != NONE && v[DIST] < prev[2]) {
++                        return false;
++                    }
++                }
++            }
++            if (prev == null) {
++                prev = new int[] {v[ID], v[TIME], v[DIST]};
++                sourceTrip.put(devId, prev);
++            } else {
++                prev[0] = v[ID];
++                prev[1] = v[TIME];
++                prev[2] = v[DIST];
++            }
++            liveSource = devId;
++            liveSid = pktSid;
++            lastReportMs = System.currentTimeMillis();
+             boolean changed = false;
+             for (int i = 0; i < v.length; i++) {
+                 if (value[i] != v[i]) {
+@@ -86,8 +173,15 @@ final class Trip {
+             if (changed) {
+                 version++;
+                 dirty = true;
+-                line = text.trim();
++                if (devId.length() > 0 && trimmed.indexOf(" src=") < 0) {
++                    StringBuffer sb = new StringBuffer(trimmed.length() + devId.length() + 6);
++                    sb.append(trimmed).append(" src=").append(devId);
++                    line = sb.toString();
++                } else {
++                    line = trimmed;
++                }
+             }
++            return true;
+         }
+     }
+ 
+@@ -135,7 +229,29 @@ final class Trip {
+             read(text, value);
+             line = text.trim();
+             savedId = value[ID];
++            if (value[ID] != NONE) {
++                String diskSrc = readToken(line, "src=");
++                sourceTrip.put(diskSrc, new int[] {value[ID], value[TIME], value[DIST]});
++            }
++        }
++    }
++
++    private static String readToken(String text, String prefix) {
++        int len = text.length();
++        int i = 0;
++        while (i < len) {
++            while (i < len && text.charAt(i) <= ' ') {
++                i++;
++            }
++            int start = i;
++            while (i < len && text.charAt(i) > ' ') {
++                i++;
++            }
++            if (i - start > prefix.length() && text.startsWith(prefix, start)) {
++                return text.substring(start + prefix.length(), i);
++            }
+         }
++        return "";
+     }
+ 
+     /* "key=value" pairs of KEYS into v (others ignored). */
+diff --git a/mmi/tools/StripFrames.java b/mmi/tools/StripFrames.java
+index a9eafe5..c9ea55f 100644
+--- a/mmi/tools/StripFrames.java
++++ b/mmi/tools/StripFrames.java
+@@ -14,7 +14,7 @@ public final class StripFrames {
+         Path p = Path.of(args[0]);
+         jdk.internal.org.objectweb.asm.ClassReader r = new jdk.internal.org.objectweb.asm.ClassReader(Files.readAllBytes(p));
+         jdk.internal.org.objectweb.asm.ClassWriter w = new jdk.internal.org.objectweb.asm.ClassWriter(0);
+-        r.accept(new jdk.internal.org.objectweb.asm.ClassVisitor(jdk.internal.org.objectweb.asm.Opcodes.ASM9, w) {
++        r.accept(new jdk.internal.org.objectweb.asm.ClassVisitor(jdk.internal.org.objectweb.asm.Opcodes.ASM8, w) {
+             @Override
+             public void visit(int version, int access, String name, String sig, String sup, String[] ifs) {
+                 super.visit(jdk.internal.org.objectweb.asm.Opcodes.V1_2, access, name, sig, sup, ifs);
