@@ -38,6 +38,7 @@ enum SignalIdx : uint8_t {
   SIG_AIRT,
   SIG_RAIL,
   SIG_LAMBDA,
+  SIG_K1, SIG_K2, SIG_K3, SIG_K4, SIG_K5, SIG_K6,
   SIG_COUNT
 };
 
@@ -64,6 +65,9 @@ static constexpr SignalSpec SIGNAL_SPECS[SIG_COUNT] = {
     {"airt", 50000},  // degC (floor)
     {"rail", 4000},   // bar (round)
     {"lam", 3000},    // wideband sensor 1, lambda x 1000
+    // Current cylinder retard in tenths of a degree from the same request as knk.
+    {"k1", 4000}, {"k2", 4000}, {"k3", 4000},
+    {"k4", 4000}, {"k5", 4000}, {"k6", 4000},
 };
 
 static inline void appendFmt(char* buf, size_t cap, size_t& pos, const char* fmt, ...) {
@@ -377,23 +381,23 @@ static inline bool decodeUdsFuelRateLph(const char* raw, float& lphOut) {
 }
 
 // Multi-DID knock retard 22 200A 200B 200C 200D 200E 200F -> worst tenths of deg (<= 0)
-static inline bool decodeUdsKnockWorstDeciDeg(const char* raw, int32_t& worstDeciDegOut) {
+static inline bool decodeUdsKnockWorstDeciDeg(const char* raw, int32_t& worstDeciDegOut,
+                                                int32_t* cylinders = nullptr) {
   uint8_t b[64];
-  if (parseHexBytes(raw, "62200A", b, sizeof(b)) < 25) return false;
+  if (parseHexBytes(raw, "62200A", b, sizeof(b)) != 25) return false;
+  // Validate every DID before publishing any of the six corrections.
   for (int c = 0; c < 6; ++c) {
-    if (b[1 + c * 4] != 0x20 || b[2 + c * 4] != static_cast<uint8_t>(0x0A + c)) {
-      return false;
-    }
+    if (readU16(b, 1 + c * 4) != 0x200A + c) return false;
   }
-  float worst = 0.0f;
+  int32_t worst = 0;
   for (int c = 0; c < 6; ++c) {
-    int16_t rawVal = readI16(b, 3 + c * 4);
-    float absVal = rawVal < 0 ? static_cast<float>(-static_cast<int32_t>(rawVal))
-                              : static_cast<float>(rawVal);
-    float deg = -absVal * 0.01f;
-    if (deg < worst) worst = deg;
+    const int32_t rawValue = readI16(b, 3 + c * 4);
+    const int32_t magnitude = rawValue < 0 ? -rawValue : rawValue;
+    const int32_t retard = -((magnitude + 5) / 10);
+    if (cylinders) cylinders[c] = retard;
+    if (retard < worst) worst = retard;
   }
-  worstDeciDegOut = static_cast<int32_t>(std::lround(worst * 10.0f));
+  worstDeciDegOut = worst;
   return true;
 }
 
@@ -467,6 +471,16 @@ class MibBridge {
     ch_[idx].invalidated = false;
     ch_[idx].value = val;
     ch_[idx].seenMs = nowMs;
+  }
+
+  bool updateKnock(const char* raw, uint32_t nowMs) {
+    int32_t worst = 0, cylinders[6];
+    if (!decodeUdsKnockWorstDeciDeg(raw, worst, cylinders)) return false;
+    setSample(SIG_KNK, worst, nowMs);
+    for (int c = 0; c < 6; ++c) {
+      setSample(static_cast<SignalIdx>(SIG_K1 + c), cylinders[c], nowMs);
+    }
+    return true;
   }
 
   void invalidateLambda() {

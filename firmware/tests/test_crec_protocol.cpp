@@ -358,6 +358,25 @@ static void testPortalPassword() {
   std::printf("testPortalPassword: OK\n");
 }
 
+static void testCylinderFrames() {
+  MibBridge bridge;
+  bridge.begin(WIRE_SID_BASE + 1, TRIP_ID_BASE + 1, "1.3.8-esp32c3","esp32c3-demo");
+  const char* raw="62200A0000200B0026200CFEAE200DFFB5200E0000200F0071";
+  assert(bridge.updateKnock(raw, 1000));
+  char pkt[512];
+  assert(bridge.buildCmd1(1000,pkt,sizeof(pkt)));
+  assert(std::strstr(pkt," knk=-34") && std::strstr(pkt," k1=0 k2=-4 k3=-34 k4=-8 k5=0 k6=-11"));
+  assert(!bridge.updateKnock("62200A0000200B0026200CFEAE200DFFB5200E0000200E0071",2000));
+  assert(bridge.buildCmd1(3100,pkt,sizeof(pkt)) && std::strstr(pkt," k6=-11@2100"));
+  assert(bridge.buildCmd1(5001,pkt,sizeof(pkt)) && std::strstr(pkt," knk=-") &&
+         std::strstr(pkt," k1=- k2=- k3=- k4=- k5=- k6=-"));
+  for(int i=0;i<SIG_COUNT;i++) bridge.setSample(static_cast<SignalIdx>(i),-3277,6000);
+  assert(bridge.buildCmd1(8100,pkt,sizeof(pkt))<sizeof(pkt)-1 && std::strstr(pkt," k6=-3277@2100"));
+  assert(PROFILES[HIGHWAY].air < PROFILES[AIR].air && PROFILES[ENGINE].air < PROFILES[AIR].air);
+  assert(PROFILES[AIR].knock < PROFILES[HIGHWAY].knock);
+  std::puts("testCylinderFrames: OK");
+}
+
 static void testLambda() {
   int32_t v=0;
   assert(decodeLambdaMilli("413480008000",v) && v==1000);
@@ -430,6 +449,7 @@ static void testSportUpdates() {
 }
 
 int main() {
+  testCylinderFrames();
   testLambda();
   testSportUpdates();
   testAtReplyValidation();

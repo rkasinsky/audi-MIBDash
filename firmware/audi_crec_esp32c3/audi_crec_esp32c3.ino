@@ -991,7 +991,7 @@ static void portalBleTask(void*) {
 static void flushMmiFrames(uint32_t expectedGen) {
   if (!isBleGenLive(expectedGen)) return;
   uint32_t sendMs = millis();
-  char pkt[384];
+  char pkt[512];  // Matches the MMI receive buffer, including k1..k6.
   size_t cmdLen = gBridge.buildCmd1(sendMs, pkt, sizeof(pkt));
   if (cmdLen > 0) {
     sendToMmi(pkt, cmdLen, sendMs);
@@ -1153,11 +1153,12 @@ static bool groupTick(uint32_t gen) {
     gSlowPending=false;
     gLastWasMotion=false;
     // Pull forward newly visible slow sensors, never push a deadline back.
-    if (page==crec::AIR || page==crec::START || page==crec::ENGINE) {
+    if (page==crec::START || page==crec::ENGINE) {
       gNextPollMs[POLL_DIFF]=0;
-      if (page==crec::AIR) gNextPollMs[POLL_AIR]=0;
-      else gNextPollMs[POLL_TCU]=0;
+      gNextPollMs[POLL_TCU]=0;
     }
+    if (page==crec::HIGHWAY || page==crec::ENGINE) gNextPollMs[POLL_AIR]=0;
+    if (page==crec::AIR) gNextPollMs[POLL_KNOCK]=0;  // legacy page 4 = STAGE 2
     Serial.printf("[PAGE] %u fast=%u temp=%u ms\n",unsigned(page),unsigned(profile.fast),unsigned(profile.temperatures));
   }
   if (gFallback) {
@@ -1221,10 +1222,8 @@ static bool groupTick(uint32_t gen) {
       schedulePoll(POLL_BARO,gBaroSeenMs,120000U);
     } else schedulePoll(POLL_BARO,millis(),5000U);
   } else if (pollDue(POLL_KNOCK,start)) {
-    int32_t knk=0;
     if (exchangeCmd("22200A200B200C200D200E200F",reply,sizeof(reply),gen) &&
-        crec::decodeUdsKnockWorstDeciDeg(reply,knk)) {
-      gBridge.setSample(crec::SIG_KNK,knk,millis());
+        isBleGenLive(gen) && gBridge.updateKnock(reply,millis())) {
       schedulePoll(POLL_KNOCK,start,profile.knock);
     } else schedulePoll(POLL_KNOCK,millis(),600U);
   } else if (auxiliary) {
@@ -1409,12 +1408,9 @@ static void pollCarTick() {
       }
     }
     if (doKnock && canContinueTick(gen, deadlineMs)) {
-      int32_t knk = 0;
       if (exchangeBounded("22200A200B200C200D200E200F", reply, sizeof(reply), gen, deadlineMs) &&
-          crec::decodeUdsKnockWorstDeciDeg(reply, knk)) {
-        uint32_t t = millis();
-        gBridge.setSample(crec::SIG_KNK, knk, t);
-        schedulePoll(POLL_KNOCK, t, 1200U);
+          isBleGenLive(gen) && gBridge.updateKnock(reply, millis())) {
+        schedulePoll(POLL_KNOCK, millis(), 1200U);
       } else {
         schedulePoll(POLL_KNOCK, millis(), 2500U);
       }
