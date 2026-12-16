@@ -1,0 +1,1520 @@
+/*
+ * Audi A6 Allroad C7.5 CREC -> MIBDash telemetry bridge
+ * Target: Nologo ESP32-C3 Super Mini (4MB Flash, USB-C CDC, Wi-Fi 2.4 GHz + BLE 5.0)
+ *
+ * Data path:
+ *   Vgate vLinker MC+ (BLE GATT 0x18F0) -> ESP32-C3 -> Audi MMI Wi-Fi UDP (CMD1 / TRIP1)
+ *
+ * Runtime behavior:
+ *   - Setup portal WPA2-protected (per-board password requested over USB), never echoes
+ *     saved Wi-Fi password into HTML, auto-exits after 5 min if SSID is configured.
+ *   - BOOT button (GPIO 9) triggers setup portal ONLY when held 3 s AFTER boot (never
+ *     conflicting with ESP32-C3 ROM download mode at power-on).
+ *   - Strict AT reply validation (isAtzReply / isAtOkReply); failed header switches abort
+ *     that ECU poll and force OBD header restore.
+ *   - Page-specific grouped UDS requests with single-query fallback, slower
+ *     secondary ECUs (TCU / AWD / AIR) and BLE reconnect after repeated timeouts.
+ *   - Negotiates BLE MTU (128 B) and chunks writes to (mtu - 3) so 27-byte multi-DID
+ *     knock request works even on 23-byte default MTU; spinlock-guards shared BLE state.
+ *   - Resets UDP port to 49162 on Wi-Fi reconnect, mirrors to fixed {49162, 49161, 49160},
+ *     and validates "PORT <n>" replies by source IP (MMI gateway) and allowed port range.
+ */
+
+#include <Arduino.h>
+#include <BLEAdvertisedDevice.h>
+#include <BLEClient.h>
+#include <BLEDevice.h>
+#include <BLEScan.h>
+#include <BLEUtils.h>
+#if defined(CONFIG_NIMBLE_ENABLED)
+#include <esp_timer.h>
+#include <host/ble_gap.h>
+#endif
+#include <Preferences.h>
+#include <WebServer.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
+
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+
+#ifndef DEFAULT_MMI_WIFI_SSID
+#define DEFAULT_MMI_WIFI_SSID ""
+#endif
+#ifndef DEFAULT_MMI_WIFI_PASS
+#define DEFAULT_MMI_WIFI_PASS ""
+#endif
+#ifndef DEFAULT_BLE_ADDR
+#define DEFAULT_BLE_ADDR ""
+#endif
+#ifndef DEFAULT_MMI_UDP_HOST
+#define DEFAULT_MMI_UDP_HOST "10.173.189.1"
+#endif
+#ifndef DEFAULT_MMI_UDP_PORT
+#define DEFAULT_MMI_UDP_PORT 49162
+#endif
+
+#include "crec_protocol.h"
+#include "crec_fast.h"
+#include "portal_password.h"
+#include "portal_status.h"
+#include "portal_page.h"
+
+static constexpr const char* FW_VERSION = "1.3.7-esp32c3";
+
+// ESP32-C3 Super Mini pins
+static constexpr int PIN_LED = 8;   // On-board blue LED (active LOW)
+static constexpr int PIN_BOOT = 9;  // BOOT button (active LOW, polled only after boot)
+
+// Vgate vLinker MC+ BLE GATT UUIDs
+static constexpr const char* VLINK_SVC_UUID = "000018f0-0000-1000-8000-00805f9b34fb";
+static constexpr const char* VLINK_NOTIFY_UUID = "00002af0-0000-1000-8000-00805f9b34fb";
+static constexpr const char* VLINK_WRITE_UUID = "00002af1-0000-1000-8000-00805f9b34fb";
+
+static constexpr uint16_t MMI_LOCAL_CTRL_PORT = 19841;  // Obd.ESP_PORT
+static constexpr uint32_t BARO_MAX_AGE_MS = 300000U;
+static constexpr uint32_t ELM_TIMEOUT_MS = 1200U;
+static constexpr uint32_t ELM_INIT_TIMEOUT_MS = 2800U;
+static constexpr uint32_t TICK_BUDGET_MS = 2400U;    // Hard wall-clock cap per tick (<4.5s MMI limit)
+static constexpr uint32_t RESTORE_RESERVE_MS = 450U; // Reserved for restoreObdHeader before deadline
+static constexpr uint32_t PORTAL_TIMEOUT_MS = 300000U;  // 5 minutes
+static constexpr uint8_t MAX_CONSEC_TIMEOUTS = 6;
+
+static char gDeviceId[24] = "esp32c3";
+
+// Runtime config (loaded from NVS with secrets.h fallback)
+struct RuntimeConfig {
+  String wifiSsid;
+  String wifiPass;
+  String bleAddr;
+  String udpHost;
+  uint16_t udpPort = DEFAULT_MMI_UDP_PORT;
+};
+
+static Preferences gPrefs;
+static RuntimeConfig gCfg;
+static WiFiUDP gUdp;
+static crec::MibBridge gBridge;
+
+// Target UDP port (steerable by MMI "PORT <nnnnn>" reply on UDP 19841)
+static uint16_t gActiveUdpPort = DEFAULT_MMI_UDP_PORT;
+static bool gMmiPortConfirmed = false;
+static uint32_t gLastSpareCopyMs = 0;
+static uint32_t gLastWifiAttemptMs = 0;
+static bool gWifiWasConnected = false;
+
+// Setup AP portal state
+static bool gPortalMode = false;
+static uint32_t gPortalStartedMs = 0;
+static WebServer gWebServer(80);
+static uint32_t gBootBtnPressedMs = 0;
+static char gPortalPass[22] = {};  // Only printed to USB, never served over HTTP.
+static crec::PortalStatus gPortalStatus;
+static uint32_t gLastPortalView = 0;
+static void portalBleTask(void*);
+
+// BLE state (all shared flags guarded by gBleMux)
+static portMUX_TYPE gBleMux = portMUX_INITIALIZER_UNLOCKED;
+static BLEClient* gBleClient = nullptr;
+static BLERemoteCharacteristic* gWriteChar = nullptr;
+static BLERemoteCharacteristic* gNotifyChar = nullptr;
+static bool gBleReady = false;
+static bool gNeedDisconnectNotify = false;
+static bool gNeedObdReset = false;
+static uint32_t gBleGen = 1;
+static uint16_t gBleWriteChunk = 20;
+static uint8_t gConsecTimeouts = 0;
+static String gCachedBleAddr;
+static uint8_t gCachedBleAddrType = BLE_ADDR_PUBLIC;
+static uint32_t gLastBleAttemptMs = 0;
+
+static char gRxBuf[512];
+static size_t gRxLen = 0;
+static bool gRxDone = false;
+static bool gRxOverflow = false;
+static SemaphoreHandle_t gRxSem = nullptr;
+
+// Per-command polling & retry backoff timestamps
+enum PollSlot : uint8_t {
+  POLL_BARO = 0,
+  POLL_RPM,
+  POLL_SPD,
+  POLL_COOL,
+  POLL_VOLT,
+  POLL_RAIL,
+  POLL_BOOST,
+  POLL_IAT,
+  POLL_FUEL,
+  POLL_OIL,
+  POLL_KNOCK,
+  POLL_TCU,
+  POLL_DIFF,
+  POLL_AIR,
+  POLL_AUX,
+  POLL_SLOT_COUNT
+};
+
+static uint32_t gNextPollMs[POLL_SLOT_COUNT] = {0};
+static uint8_t gSlowRoundRobin = 0;
+static bool gSlowPending = false;
+static crec::PageLease gPageLease;
+static uint8_t gPage = crec::PAGE_COUNT;
+static crec::PollClock gMotionClock, gTemperatureClock;
+static bool gLastWasMotion=false, gFallback=false;
+static uint32_t gFallbackAt=0;
+static uint8_t gMotionErrors=0, gTempErrors=0;
+static bool gHasBaro = false;
+static float gBaroKpa = 100.0f;
+static uint32_t gBaroSeenMs = 0;
+static uint32_t gLastTripSendMs = 0;
+static bool gTraceEnabled = false;
+static uint32_t gTraceStartMs = 0;
+
+// Opt-in USB diagnostics only. Never write raw BLE responses or Wi-Fi credentials.
+static bool traceActive() {
+  return gTraceEnabled && millis() - gTraceStartMs < 120000U && Serial;
+}
+
+static inline void setLed(bool on) {
+  digitalWrite(PIN_LED, on ? LOW : HIGH);
+}
+
+static void getBleState(bool& ready, uint32_t& gen) {
+  portENTER_CRITICAL(&gBleMux);
+  ready = gBleReady;
+  gen = gBleGen;
+  portEXIT_CRITICAL(&gBleMux);
+}
+
+static bool isBleGenLive(uint32_t expectedGen) {
+  portENTER_CRITICAL(&gBleMux);
+  bool ok = gBleReady && (gBleGen == expectedGen);
+  portEXIT_CRITICAL(&gBleMux);
+  return ok;
+}
+
+static bool takeDisconnectNotify() {
+  portENTER_CRITICAL(&gBleMux);
+  bool v = gNeedDisconnectNotify;
+  gNeedDisconnectNotify = false;
+  portEXIT_CRITICAL(&gBleMux);
+  return v;
+}
+
+static void updateStatusLed(uint32_t nowMs) {
+  if (gPortalMode) {
+    uint32_t m = nowMs % 1200U;
+    setLed((m < 100U) || (m >= 220U && m < 320U));
+    return;
+  }
+  bool bleReady = false;
+  uint32_t unusedGen = 0;
+  getBleState(bleReady, unusedGen);
+  if (WiFi.status() == WL_CONNECTED && bleReady) {
+    setLed((nowMs % 2000U) < 60U);
+    return;
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    setLed((nowMs % 600U) < 150U);
+    return;
+  }
+  setLed((nowMs % 300U) < 150U);
+}
+
+static void resetPollTimers() {
+  for (int i = 0; i < POLL_SLOT_COUNT; ++i) {
+    gNextPollMs[i] = 0;
+  }
+  gSlowRoundRobin = 0;
+  gSlowPending = false;
+  gPageLease.page=crec::BACKGROUND;
+  gPage=crec::PAGE_COUNT;
+  gLastWasMotion=gFallback=false;
+  gMotionErrors=gTempErrors=0;
+  gHasBaro = false;
+  gBaroSeenMs = 0;
+  gConsecTimeouts = 0;
+}
+
+static bool pollDue(PollSlot slot, uint32_t nowMs) {
+  return gNextPollMs[slot] == 0 || static_cast<int32_t>(nowMs - gNextPollMs[slot]) >= 0;
+}
+
+static void schedulePoll(PollSlot slot, uint32_t nowMs, uint32_t delayMs) {
+  gNextPollMs[slot] = nowMs + delayMs;
+}
+
+// ---- NVS Config & Persistent Counters ----
+
+static void loadConfigAndCounters(int64_t& outWireSid, int32_t& outTripId) {
+  gPrefs.begin("audicrec", false);
+  gCfg.wifiSsid = gPrefs.getString("ssid", DEFAULT_MMI_WIFI_SSID);
+  gCfg.wifiPass = gPrefs.getString("pass", DEFAULT_MMI_WIFI_PASS);
+  gCfg.bleAddr = gPrefs.getString("ble", DEFAULT_BLE_ADDR);
+  gCfg.udpHost = gPrefs.getString("host", DEFAULT_MMI_UDP_HOST);
+  gCfg.udpPort = gPrefs.getUShort("port", DEFAULT_MMI_UDP_PORT);
+  if (gCfg.udpHost.isEmpty()) gCfg.udpHost = DEFAULT_MMI_UDP_HOST;
+  if (gCfg.udpPort < 1024) gCfg.udpPort = DEFAULT_MMI_UDP_PORT;
+
+  uint32_t bootCount = gPrefs.getUInt("boots", 0) + 1;
+  gPrefs.putUInt("boots", bootCount);
+
+  int32_t lastTrip = gPrefs.getInt("trip_id", crec::TRIP_ID_BASE);
+  if (lastTrip < crec::TRIP_ID_BASE || lastTrip >= 2147483000) {
+    lastTrip = crec::TRIP_ID_BASE;
+  }
+  int32_t nextTrip = lastTrip + 1;
+  gPrefs.putInt("trip_id", nextTrip);
+  gPrefs.end();
+
+  outWireSid = crec::WIRE_SID_BASE + static_cast<int64_t>(bootCount) * 1000LL;
+  outTripId = nextTrip;
+  gActiveUdpPort = gCfg.udpPort;
+}
+
+static void saveWifiConfig(const String& ssid, const String& pass, const String& bleAddr) {
+  gPrefs.begin("audicrec", false);
+  gPrefs.putString("ssid", ssid);
+  gPrefs.putString("pass", pass);
+  gPrefs.putString("ble", bleAddr);
+  gPrefs.end();
+}
+
+// ---- Setup Portal (WPA2-protected AP "AudiCREC-Setup", never leaks saved password) ----
+
+static String htmlEscape(const String& s) {
+  String out;
+  out.reserve(s.length() + 8);
+  for (size_t i = 0; i < s.length(); ++i) {
+    char c = s[i];
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '"') out += "&quot;";
+    else out += c;
+  }
+  return out;
+}
+
+static void portalPhase(const char* label) {
+  if (!gPortalMode) return;
+  portENTER_CRITICAL(&gBleMux);
+  gPortalStatus.transition(label);
+  portEXIT_CRITICAL(&gBleMux);
+}
+
+static void printPortalAccess() {
+  Serial.printf("[PORTAL] AP started: SSID=AudiCREC-Setup PASS=%s URL=http://192.168.4.1 (timeout 5m)\n",
+                gPortalPass);
+}
+
+static void startConfigPortal(bool rotate) {
+  if (gPortalMode) return;
+  if (!gPrefs.begin("audicrec", false)) {
+    Serial.println("[PORTAL] Storage failed");
+    return;
+  }
+  bool loaded = crec::loadPortalPassword(gPrefs, esp_fill_random, rotate, gPortalPass);
+  gPrefs.end();
+  if (!loaded) {
+    Serial.println("[PORTAL] Storage failed");
+    return;
+  }
+  // Keep BLE initialized. Only the AP serves HTTP, never the car's network.
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_AP);
+  if (!WiFi.softAP("AudiCREC-Setup", gPortalPass)) {
+    Serial.println("[PORTAL] AP failed");
+    gPortalPass[0] = '\0';
+    WiFi.mode(WIFI_STA);
+    return;
+  }
+  gPortalMode = true;
+  gPortalStartedMs = millis();
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
+
+  gWebServer.on("/", HTTP_GET, []() {
+    const char* passHint = gCfg.wifiPass.isEmpty() ? "Введите пароль" : "Пустое поле сохранит пароль этой сети";
+    String html;
+    html.reserve(sizeof(PORTAL_START) + sizeof(PORTAL_END) + 1024);
+    html += PORTAL_START;
+    html += htmlEscape(gCfg.wifiSsid);
+    html += "\"><label for=\"pass\">Пароль Wi-Fi</label>"
+            "<input id=\"pass\" name=\"pass\" type=\"password\" autocomplete=\"new-password\" value=\"\" placeholder=\"";
+    html += passHint;
+    html += "\"><label for=\"ble\">MAC-адрес vLinker</label>"
+            "<input id=\"ble\" name=\"ble\" placeholder=\"Автопоиск\" autocapitalize=\"none\" value=\"";
+    html += htmlEscape(gCfg.bleAddr);
+    html += PORTAL_END;
+    gWebServer.sendHeader("Cache-Control", "no-store");
+    gWebServer.send(200, "text/html; charset=utf-8", html);
+  });
+
+  gWebServer.on("/status", HTTP_GET, []() {
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&gBleMux);
+    gLastPortalView = now;
+    const crec::PortalStatus snapshot = gPortalStatus;
+    const bool ready = gBleReady;
+    const uint32_t gen = gBleGen;
+    portEXIT_CRITICAL(&gBleMux);
+    char body[96];
+    snapshot.json(body, sizeof(body), ready, gen, millis());
+    gWebServer.sendHeader("Cache-Control", "no-store");
+    gWebServer.send(200, "application/json", body);
+  });
+
+  gWebServer.on("/restart", HTTP_POST, []() {
+    gWebServer.send(200, "text/plain; charset=utf-8", "ESP перезапускается. Можно закрыть страницу.");
+    delay(500);
+    ESP.restart();
+  });
+
+  gWebServer.on("/save", HTTP_POST, []() {
+    String ssid = gWebServer.arg("ssid");
+    String pass = gWebServer.arg("pass");
+    String ble = gWebServer.arg("ble");
+    ssid.trim();
+    ble.trim();
+    if (ssid.isEmpty()) {
+      gWebServer.send(400, "text/plain; charset=utf-8", "Введите название сети Wi-Fi.");
+      return;
+    }
+    // Preserve stored password when form field is left blank for the same SSID
+    if (pass.isEmpty() && ssid == gCfg.wifiSsid) {
+      pass = gCfg.wifiPass;
+    }
+    saveWifiConfig(ssid, pass, ble);
+    gWebServer.send(200, "text/plain; charset=utf-8", "Настройки сохранены. ESP перезапускается.");
+    Serial.printf("[PORTAL] Saved SSID='%s' BLE='%s' (password redacted) -> rebooting\n",
+                  ssid.c_str(), ble.c_str());
+    delay(600);
+    ESP.restart();
+  });
+
+  gWebServer.begin();
+  Serial.println("[PORTAL] AudiCREC-Setup active");
+  // The normal loop now exclusively serves HTTP and the USB console.
+  if (!gRxSem || xTaskCreate(portalBleTask, "portal-ble", 8192, nullptr, 1, nullptr) != pdPASS) {
+    portalPhase("error");
+    Serial.println("[PORTAL] BLE worker unavailable");
+  }
+}
+
+// ---- USB-C Serial Configuration CLI & Post-Boot Button Check ----
+
+static void serviceBootButton(uint32_t nowMs) {
+  // Never inspect GPIO 9 during the first 1 s after boot
+  if (gPortalMode || nowMs < 1000U) return;
+  if (digitalRead(PIN_BOOT) == LOW) {
+    if (gBootBtnPressedMs == 0) {
+      gBootBtnPressedMs = nowMs;
+    } else if ((nowMs - gBootBtnPressedMs) >= 3000U) {
+      Serial.println("[BTN] BOOT held 3s -> entering setup portal");
+      startConfigPortal(false);
+    }
+  } else {
+    gBootBtnPressedMs = 0;
+  }
+}
+
+static void printBridgeStatus() {
+  if (gPortalMode) {
+    Serial.printf("[STATUS] fw=%s portal=1\n", FW_VERSION);
+    return;
+  }
+  bool bleReady = false;
+  uint32_t bleGen = 0;
+  getBleState(bleReady, bleGen);
+  Serial.printf("[STATUS] fw=%s wifi=%d ip=%s target=%s:%u(conf=%d) ble=%d(gen=%lu,chunk=%u) sid=%lld trip=%ld seq=%ld\n",
+                FW_VERSION, static_cast<int>(WiFi.status()),
+                WiFi.localIP().toString().c_str(), gCfg.udpHost.c_str(),
+                static_cast<unsigned>(gActiveUdpPort), gMmiPortConfirmed ? 1 : 0,
+                bleReady ? 1 : 0, static_cast<unsigned long>(bleGen),
+                static_cast<unsigned>(gBleWriteChunk),
+                static_cast<long long>(gBridge.wireSid()),
+                static_cast<long>(gBridge.tripId()), static_cast<long>(gBridge.seq()));
+}
+
+static void serviceSerialCli() {
+  static String line;
+  while (Serial.available()) {
+    char c = static_cast<char>(Serial.read());
+    if (c == '\r') continue;
+    if (c != '\n') {
+      if (line.length() < 160) line += c;
+      continue;
+    }
+    line.trim();
+    if (line.startsWith("WIFI ")) {
+      int sp = line.indexOf(' ', 5);
+      String ssid = (sp > 5) ? line.substring(5, sp) : line.substring(5);
+      String pass = (sp > 5) ? line.substring(sp + 1) : "";
+      ssid.trim();
+      saveWifiConfig(ssid, pass, gCfg.bleAddr);
+      Serial.printf("[CLI] Saved Wi-Fi SSID='%s' (password redacted). Rebooting...\n",
+                    ssid.c_str());
+      delay(300);
+      ESP.restart();
+    } else if (line.startsWith("BLE ")) {
+      String mac = line.substring(4);
+      mac.trim();
+      if (mac.equalsIgnoreCase("AUTO")) mac = "";
+      saveWifiConfig(gCfg.wifiSsid, gCfg.wifiPass, mac);
+      Serial.printf("[CLI] Saved BLE='%s'. Rebooting...\n", mac.c_str());
+      delay(300);
+      ESP.restart();
+    } else if (line.equalsIgnoreCase("PORTAL") || line.equalsIgnoreCase("PORTAL ROTATE")) {
+      const bool rotate = line.equalsIgnoreCase("PORTAL ROTATE");
+      if (rotate && gPortalMode) {
+        Serial.println("[PORTAL] Exit portal before rotation");
+      } else {
+        startConfigPortal(rotate);
+        if (gPortalMode) printPortalAccess();
+      }
+    } else if (line.equalsIgnoreCase("TRACE") || line.equalsIgnoreCase("TRACE OFF")) {
+      gTraceEnabled = line.equalsIgnoreCase("TRACE");
+      gTraceStartMs = millis();
+      Serial.println(gTraceEnabled ? "[TRACE] CMD1 enabled for 120s" : "[TRACE] off");
+    } else if (line.length()==11 && line.startsWith("PAGE TEST ") && !gPortalMode &&
+               line[10]>='0' && line[10]<'0'+crec::PAGE_COUNT) {
+      gPageLease.page=static_cast<crec::Page>(line[10]-'0');
+      gPageLease.lastMs=millis();
+    } else if (line.equalsIgnoreCase("STATUS")) {
+      printBridgeStatus();
+    } else if (!line.isEmpty()) {
+      Serial.println("[CLI] Commands: STATUS | TRACE | TRACE OFF | WIFI <ssid> <pass> | BLE <mac|AUTO> | PORTAL | PORTAL ROTATE");
+    }
+    line = "";
+  }
+}
+
+// ---- Wi-Fi & UDP Transport to Audi MMI ----
+
+static void sendUdpRaw(const char* payload, size_t len, uint16_t port) {
+  if (len == 0 || WiFi.status() != WL_CONNECTED) return;
+  gUdp.beginPacket(gCfg.udpHost.c_str(), port);
+  gUdp.write(reinterpret_cast<const uint8_t*>(payload), len);
+  gUdp.endPacket();
+}
+
+static void sendToMmi(const char* payload, size_t len, uint32_t nowMs) {
+  sendUdpRaw(payload, len, gActiveUdpPort);
+  // Per Obd.java rc2: until MMI replies with "PORT <nnnnn>", mirror once/sec to the
+  // canonical primary+spare port set {base, base-1, base-2} = {49162, 49161, 49160}.
+  if (!gMmiPortConfirmed && (nowMs - gLastSpareCopyMs >= 1000U)) {
+    gLastSpareCopyMs = nowMs;
+    const uint16_t ports[3] = {gCfg.udpPort, static_cast<uint16_t>(gCfg.udpPort - 1),
+                               static_cast<uint16_t>(gCfg.udpPort - 2)};
+    for (int i = 0; i < 3; ++i) {
+      if (ports[i] != gActiveUdpPort) {
+        sendUdpRaw(payload, len, ports[i]);
+      }
+    }
+  }
+}
+
+static void serviceMmiUdpRx() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  int pktSize = gUdp.parsePacket();
+  if (pktSize <= 0) return;
+
+  IPAddress expectedIp;
+  bool ipParsed = expectedIp.fromString(gCfg.udpHost);
+  IPAddress senderIp = gUdp.remoteIP();
+
+  char rx[96];
+  int n = gUdp.read(rx, sizeof(rx) - 1);
+  if (n <= 0) return;
+  rx[n] = '\0';
+
+  if (!ipParsed || senderIp != expectedIp || n != pktSize) {
+    return;  // Ignore spoofed/unrelated LAN packets
+  }
+  const uint16_t port = gUdp.remotePort();
+  if (port>=gCfg.udpPort-2 && port<=gCfg.udpPort &&
+      gPageLease.receive(rx,static_cast<size_t>(n),gBridge.wireSid(),millis())) return;
+  if (std::strncmp(rx, "PORT ", 5) == 0) {
+    int p = std::atoi(rx + 5);
+    if (p >= static_cast<int>(gCfg.udpPort) - 2 && p <= static_cast<int>(gCfg.udpPort)) {
+      gActiveUdpPort = static_cast<uint16_t>(p);
+      gMmiPortConfirmed = true;
+      Serial.printf("[UDP] MMI (%s) confirmed port %u\n", senderIp.toString().c_str(),
+                    static_cast<unsigned>(gActiveUdpPort));
+    }
+  }
+}
+
+static void serviceWifi(uint32_t nowMs) {
+  if (gCfg.wifiSsid.isEmpty()) return;
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!gWifiWasConnected) {
+      gWifiWasConnected = true;
+      gActiveUdpPort = gCfg.udpPort;  // Always reset back to primary 49162 on reconnect
+      gMmiPortConfirmed = false;
+      gLastSpareCopyMs = 0;
+      gUdp.begin(MMI_LOCAL_CTRL_PORT);
+      Serial.printf("[WIFI] Connected! IP=%s target=%s:%u\n",
+                    WiFi.localIP().toString().c_str(), gCfg.udpHost.c_str(),
+                    static_cast<unsigned>(gActiveUdpPort));
+    }
+    serviceMmiUdpRx();
+    return;
+  }
+
+  if (gWifiWasConnected) {
+    gWifiWasConnected = false;
+    gPageLease.page=crec::BACKGROUND;
+    gActiveUdpPort = gCfg.udpPort;
+    gMmiPortConfirmed = false;
+    Serial.println("[WIFI] Disconnected, retrying...");
+  }
+
+  if (gLastWifiAttemptMs == 0 || (nowMs - gLastWifiAttemptMs) >= 8000U) {
+    gLastWifiAttemptMs = nowMs;
+    Serial.printf("[WIFI] Connecting to '%s'...\n", gCfg.wifiSsid.c_str());
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    WiFi.begin(gCfg.wifiSsid.c_str(), gCfg.wifiPass.c_str());
+    // Essential stability fix for ESP32-C3 Super Mini compact ceramic antenna
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  }
+}
+
+// ---- BLE Client for Vgate vLinker MC+ ----
+
+static void bleNotifyCallback(BLERemoteCharacteristic* /*chr*/, uint8_t* data, size_t len,
+                              bool /*isNotify*/) {
+  bool gotPrompt = false;
+  portENTER_CRITICAL(&gBleMux);
+  for (size_t i = 0; i < len; ++i) {
+    char c = static_cast<char>(data[i]);
+    if (c == '>') {
+      gRxDone = true;
+      gotPrompt = true;
+    } else if (gRxLen + 1 < sizeof(gRxBuf)) {
+      gRxBuf[gRxLen++] = c;
+    } else {
+      gRxOverflow = true;
+    }
+  }
+  gRxBuf[gRxLen] = '\0';
+  portEXIT_CRITICAL(&gBleMux);
+  if (gotPrompt && gRxSem) {
+    xSemaphoreGive(gRxSem);
+  }
+}
+
+class VLinkerClientCallbacks : public BLEClientCallbacks {
+  void onConnect(BLEClient* /*client*/) override {
+    Serial.println("[BLE] GATT connected");
+  }
+  void onDisconnect(BLEClient* /*client*/) override {
+    Serial.println("[BLE] GATT disconnected");
+    portENTER_CRITICAL(&gBleMux);
+    gBleGen++;
+    gBleReady = false;
+    gNeedDisconnectNotify = true;
+    portEXIT_CRITICAL(&gBleMux);
+    if (gRxSem) xSemaphoreGive(gRxSem);
+  }
+};
+
+static VLinkerClientCallbacks gBleCallbacks;
+
+static void forceBleReconnect(const char* reason) {
+  Serial.printf("[BLE] Reconnecting (%s)\n", reason);
+  portENTER_CRITICAL(&gBleMux);
+  gBleGen++;
+  gBleReady = false;
+  gNeedDisconnectNotify = true;
+  portEXIT_CRITICAL(&gBleMux);
+  if (gBleClient && gBleClient->isConnected()) {
+    gBleClient->disconnect();
+  }
+}
+
+static bool exchangeCmd(const char* cmd, char* replyOut, size_t replyCap, uint32_t expectedGen,
+                        uint32_t timeoutMs = ELM_TIMEOUT_MS) {
+  if (replyOut && replyCap > 0) replyOut[0] = '\0';
+  if (!isBleGenLive(expectedGen) || !gWriteChar || !replyOut || replyCap == 0) return false;
+
+  portENTER_CRITICAL(&gBleMux);
+  gRxLen = 0;
+  gRxBuf[0] = '\0';
+  gRxDone = false;
+  gRxOverflow = false;
+  portEXIT_CRITICAL(&gBleMux);
+  xSemaphoreTake(gRxSem, 0);
+
+  char tx[64];
+  int txLen = std::snprintf(tx, sizeof(tx), "%s\r", cmd);
+  if (txLen <= 0 || static_cast<size_t>(txLen) >= sizeof(tx)) return false;
+
+  // Chunk writes to negotiated (MTU - 3) so 27-byte multi-DID queries survive 23-byte MTU
+  const size_t total = static_cast<size_t>(txLen);
+  const size_t chunkMax = gBleWriteChunk >= 20 ? gBleWriteChunk : 20;
+  for (size_t off = 0; off < total; off += chunkMax) {
+    size_t part = (total - off < chunkMax) ? (total - off) : chunkMax;
+    bool wrote = gWriteChar->writeValue(reinterpret_cast<uint8_t*>(tx + off), part, false);
+    if (!wrote) return false;
+    if (off + part < total) delay(8);
+  }
+
+  if (xSemaphoreTake(gRxSem, pdMS_TO_TICKS(timeoutMs)) != pdTRUE) {
+    gConsecTimeouts++;
+    if (gConsecTimeouts >= MAX_CONSEC_TIMEOUTS) {
+      forceBleReconnect("repeated ELM timeouts");
+    }
+    return false;
+  }
+  if (!isBleGenLive(expectedGen)) return false;
+
+  bool done = false;
+  bool overflow = false;
+  size_t rxLen = 0;
+  portENTER_CRITICAL(&gBleMux);
+  done = gRxDone;
+  overflow = gRxOverflow;
+  rxLen = gRxLen;
+  if (!overflow && rxLen < replyCap) {
+    std::memcpy(replyOut, gRxBuf, rxLen);
+    replyOut[rxLen] = '\0';
+  }
+  portEXIT_CRITICAL(&gBleMux);
+  if (overflow || rxLen >= replyCap) {
+    replyOut[0] = '\0';
+    return false;
+  }
+  if (done) gConsecTimeouts = 0;
+  return done;
+}
+
+static bool exchangeAtOk(const char* cmd, uint32_t gen, uint32_t timeoutMs = ELM_TIMEOUT_MS) {
+  if (timeoutMs < 80U) return false;
+  char reply[96] = {0};
+  if (!exchangeCmd(cmd, reply, sizeof(reply), gen, timeoutMs)) return false;
+  return crec::isAtOkReply(reply);
+}
+
+static bool exchangeBounded(const char* cmd, char* replyOut, size_t replyCap, uint32_t gen,
+                            uint32_t deadlineMs, uint32_t reserveMs = RESTORE_RESERVE_MS) {
+  uint32_t waitMs = crec::remainingBudgetMs(millis(), deadlineMs, reserveMs, ELM_TIMEOUT_MS);
+  if (waitMs < 120U) return false;
+  return exchangeCmd(cmd, replyOut, replyCap, gen, waitMs);
+}
+
+static bool selectUdsHeader(const char* tx, const char* rx, bool& usedFc, uint32_t gen,
+                            uint32_t deadlineMs) {
+  char cmd[32];
+  usedFc = !(tx[0] == '7' && (tx[1] == 'E' || tx[1] == 'e'));
+  auto stepOk = [&](const char* c) {
+    uint32_t w = crec::remainingBudgetMs(millis(), deadlineMs, RESTORE_RESERVE_MS, 500U);
+    return exchangeAtOk(c, gen, w);
+  };
+  std::snprintf(cmd, sizeof(cmd), "ATSH %s", tx);
+  if (!stepOk(cmd)) return false;
+  std::snprintf(cmd, sizeof(cmd), "ATCRA %s", rx);
+  if (!stepOk(cmd)) return false;
+  if (usedFc) {
+    std::snprintf(cmd, sizeof(cmd), "ATFCSH %s", tx);
+    if (!stepOk(cmd)) return false;
+    if (!stepOk("ATFCSD 300000")) return false;
+    if (!stepOk("ATFCSM 1")) return false;
+  }
+  return true;
+}
+
+// The CREC and another ECU both reply to functional Mode 01 queries.
+// Keep the physical engine address for Mode 01, UDS and the portal RPM test.
+static constexpr const char* ENGINE_TX = "ATSH 7E0";
+static constexpr const char* ENGINE_RX = "ATCRA 7E8";
+
+static bool restoreObdHeader(bool usedFc, uint32_t gen, uint32_t deadlineMs) {
+  auto stepOk = [&](const char* c) {
+    uint32_t w = crec::remainingBudgetMs(millis(), deadlineMs, 0U, 250U);
+    if (w < 80U) w = 80U;
+    return exchangeAtOk(c, gen, w);
+  };
+  bool ok = true;
+  if (usedFc) ok = stepOk("ATFCSM 0") && ok;
+  ok = stepOk(ENGINE_TX) && ok;
+  ok = stepOk(ENGINE_RX) && ok;
+  return ok;
+}
+
+static bool isVLinkerDevice(BLEAdvertisedDevice& dev) {
+  if (!gCfg.bleAddr.isEmpty()) {
+    return dev.getAddress().toString().equalsIgnoreCase(gCfg.bleAddr);
+  }
+  String name = dev.getName();
+  if (name.startsWith("vLinker") || name.startsWith("Vgate") || name.startsWith("IOS-Vlink")) {
+    return true;
+  }
+  if (dev.haveServiceUUID() && dev.isAdvertisingService(BLEUUID(VLINK_SVC_UUID))) {
+    return true;
+  }
+  return false;
+}
+
+// Arduino-ESP32 3.3.5 NimBLE uses address.getType() and a fixed 30 s
+// timeout, ignoring both corresponding arguments of BLEClient::connect.
+// This bridge has only one outstanding GAP connection at a time.
+#if defined(CONFIG_NIMBLE_ENABLED)
+static esp_timer_handle_t gConnectTimer = nullptr;
+static void cancelPendingConnect(void*) {
+  if (ble_gap_conn_active()) ble_gap_conn_cancel();
+}
+#endif
+
+static bool connectVLinker() {
+  String targetAddr = gCachedBleAddr;
+  uint8_t targetType = gCachedBleAddrType;
+
+  if (targetAddr.isEmpty()) {
+    portalPhase("scanning");
+    Serial.println("[BLE] Scanning for vLinker MC+...");
+    BLEScan* scan = BLEDevice::getScan();
+    scan->setActiveScan(true);
+    scan->setInterval(100);
+    scan->setWindow(80);
+    BLEScanResults* results = scan->start(3, false);
+    if (results) {
+      int count = results->getCount();
+      for (int i = 0; i < count; ++i) {
+        BLEAdvertisedDevice dev = results->getDevice(i);
+        if (isVLinkerDevice(dev)) {
+          targetAddr = dev.getAddress().toString();
+          targetType = dev.getAddressType();
+          Serial.printf("[BLE] Found '%s' (%s)\n", dev.getName().c_str(), targetAddr.c_str());
+          break;
+        }
+      }
+    }
+    scan->clearResults();
+  }
+
+  if (targetAddr.isEmpty()) {
+    portalPhase("missing");
+    Serial.println("[BLE] Adapter not found yet");
+    return false;
+  }
+
+  if (!gBleClient) {
+    gBleClient = BLEDevice::createClient();
+    gBleClient->setClientCallbacks(&gBleCallbacks);
+  }
+
+  if (digitalRead(PIN_BOOT) == LOW) return false;
+  Serial.printf("[BLE] Connecting to %s type=%u\n", targetAddr.c_str(), unsigned(targetType));
+  portalPhase("connecting");
+  const uint32_t started = millis();
+#if defined(CONFIG_NIMBLE_ENABLED)
+  BLEAddress peer(targetAddr, targetType);
+  if (gConnectTimer) esp_timer_start_once(gConnectTimer, 5000000ULL);
+#else
+  BLEAddress peer(targetAddr);
+#endif
+  const bool connected = gBleClient->connect(peer, targetType, 5000U);
+#if defined(CONFIG_NIMBLE_ENABLED)
+  if (gConnectTimer) esp_timer_stop(gConnectTimer);
+#endif
+  if (!connected) {
+    portalPhase("failed");
+    Serial.printf("[BLE] Connect failed after %lu ms; clearing cached address\n",
+                  static_cast<unsigned long>(millis() - started));
+    gCachedBleAddr = "";
+    return false;
+  }
+
+  portalPhase("init");
+#if !defined(CONFIG_NIMBLE_ENABLED)
+  gBleClient->setMTU(128);
+#endif
+  uint16_t mtu = gBleClient->getMTU();
+  gBleWriteChunk = (mtu > 23) ? static_cast<uint16_t>(mtu - 3) : 20;
+  Serial.printf("[BLE] Negotiated MTU=%u (write chunk=%u)\n",
+                static_cast<unsigned>(mtu), static_cast<unsigned>(gBleWriteChunk));
+
+  // NimBLE retains discovered services across disconnects. Never reuse a
+  // partial cache (or handles from an earlier connection to another device).
+  gNotifyChar = nullptr;
+  gWriteChar = nullptr;
+  BLERemoteService* svc = nullptr;
+  for (int attempt = 0; attempt < 2 && gBleClient->isConnected(); ++attempt) {
+    if (attempt) delay(250);
+    if (!gBleClient->isConnected()) break;
+    auto* services = gBleClient->getServices();
+    if (!services) continue;
+    auto it = services->find(VLINK_SVC_UUID);
+    if (it != services->end()) {
+      svc = it->second;
+      break;
+    }
+    Serial.printf("[BLE] Discovery attempt %d: %u services, no 18F0\n",
+                  attempt + 1, static_cast<unsigned>(services->size()));
+  }
+  if (!svc) {
+    portalPhase("rejected");
+    Serial.println("[BLE] GATT service 0x18F0 missing");
+    gBleClient->disconnect();
+    gCachedBleAddr = "";
+    return false;
+  }
+
+  gNotifyChar = svc->getCharacteristic(BLEUUID(VLINK_NOTIFY_UUID));
+  gWriteChar = svc->getCharacteristic(BLEUUID(VLINK_WRITE_UUID));
+  if (!gNotifyChar || !gWriteChar || !gNotifyChar->canNotify()) {
+    portalPhase("rejected");
+    Serial.println("[BLE] GATT chars 0x2AF0/0x2AF1 missing or notify unsupported");
+    gBleClient->disconnect();
+    gCachedBleAddr = "";
+    return false;
+  }
+
+  gCachedBleAddr = targetAddr;
+  gCachedBleAddrType = targetType;
+
+  uint32_t gen = 0;
+  portENTER_CRITICAL(&gBleMux);
+  gBleGen++;
+  gen = gBleGen;
+  gBleReady = true;
+  gNeedDisconnectNotify = false;
+  portEXIT_CRITICAL(&gBleMux);
+
+  gNotifyChar->registerForNotify(bleNotifyCallback);
+#if defined(CONFIG_NIMBLE_ENABLED)
+  // Ask for 12.5..15 ms. A rejected update leaves the negotiated defaults.
+  ble_gap_upd_params params = {};
+  params.itvl_min=10;
+  params.itvl_max=12;
+  params.supervision_timeout=400;
+  int intervalRc=ble_gap_update_params(gBleClient->getConnId(), &params);
+  Serial.printf("[BLE] Short interval request rc=%d\n",intervalRc);
+#endif
+
+  // Strict ATZ + AT config verification
+  char reply[128] = {0};
+  if (!exchangeCmd("ATZ", reply, sizeof(reply), gen, ELM_INIT_TIMEOUT_MS)) {
+    Serial.println("[BLE] ATZ failed (write error or timeout)");
+    portalPhase("rejected");
+    forceBleReconnect("ATZ no reply");
+    return false;
+  }
+  if (!crec::isAtzReply(reply)) {
+    Serial.printf("[BLE] ATZ rejected unexpected banner: '%s'\n", reply);
+    portalPhase("rejected");
+    forceBleReconnect("ATZ bad banner");
+    return false;
+  }
+  delay(200);
+
+  static const char* const INIT_OK_CMDS[] = {"ATE0", "ATL0", "ATS0", "ATH0", "ATCAF1", "ATSP6",
+                                             ENGINE_TX, ENGINE_RX};
+  for (size_t i = 0; i < sizeof(INIT_OK_CMDS) / sizeof(INIT_OK_CMDS[0]); ++i) {
+    if (!exchangeAtOk(INIT_OK_CMDS[i], gen, ELM_INIT_TIMEOUT_MS)) {
+      Serial.printf("[BLE] Init command %s did not return OK\n", INIT_OK_CMDS[i]);
+      portalPhase("rejected");
+      forceBleReconnect("AT init failed");
+      return false;
+    }
+    delay(25);
+  }
+
+#if defined(CONFIG_NIMBLE_ENABLED)
+  ble_gap_conn_desc info = {};
+  if (ble_gap_conn_find(gBleClient->getConnId(), &info)==0)
+    Serial.printf("[BLE] Link interval %u us\n", unsigned(info.conn_itvl)*1250U);
+#endif
+  resetPollTimers();
+  gNeedObdReset = false;
+  if (!isBleGenLive(gen)) return false;
+  if (gPortalMode) return true;  // No new trip or UDP output for a diagnostic check.
+  gBridge.startNewSession();
+  Serial.printf("[BLE] vLinker ready! New session sid=%lld\n",
+                static_cast<long long>(gBridge.wireSid()));
+  return true;
+}
+
+// Runs only in AP mode and owns all BLE exchanges until reboot. Slow scans
+// and ELM timeouts must not stall HTTP or the five-minute portal timer.
+static void portalBleTask(void*) {
+  for (;;) {
+    portENTER_CRITICAL(&gBleMux);
+    uint32_t viewed = gLastPortalView;
+    bool ready = gBleReady;
+    uint32_t gen = gBleGen;
+    portEXIT_CRITICAL(&gBleMux);
+    // Give the phone time to join the AP without dropping an existing link.
+    if (viewed == 0 && millis() - gPortalStartedMs < 30000U) {
+      delay(150);
+      continue;
+    }
+    if (viewed == 0 || millis() - viewed >= 10000U) {
+      if (ready) forceBleReconnect("portal idle");
+      portalPhase("idle");
+      delay(200);
+      continue;
+    }
+    if (!ready) {
+      if (!connectVLinker()) delay(1500);
+      continue;
+    }
+
+    if (gNeedObdReset) {
+      if (!restoreObdHeader(true, gen, millis() + TICK_BUDGET_MS)) {
+        forceBleReconnect("portal header reset failed");
+        continue;
+      }
+      gNeedObdReset = false;
+    }
+    const uint32_t start = millis();
+    char reply[256] = {};
+    int32_t rpm = -1;
+    if (!exchangeCmd("010C", reply, sizeof(reply), gen) || !crec::decodeMode01Rpm(reply, rpm))
+      rpm = -1;
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&gBleMux);
+    if (gBleReady && gBleGen == gen) gPortalStatus.record(gen, rpm, now);
+    else gPortalStatus.transition("lost");
+    portEXIT_CRITICAL(&gBleMux);
+    uint32_t elapsed = now - start;
+    delay(elapsed < 500U ? 500U - elapsed : 20U);
+  }
+}
+
+// ---- Flush helper (called after fast block AND after slow block) ----
+
+static void flushMmiFrames(uint32_t expectedGen) {
+  if (!isBleGenLive(expectedGen)) return;
+  uint32_t sendMs = millis();
+  char pkt[384];
+  size_t cmdLen = gBridge.buildCmd1(sendMs, pkt, sizeof(pkt));
+  if (cmdLen > 0) {
+    sendToMmi(pkt, cmdLen, sendMs);
+    if (traceActive()) Serial.printf("[DATA] %lu %s\n", static_cast<unsigned long>(sendMs), pkt);
+  }
+  if (sendMs - gLastTripSendMs >= 1500U) {
+    char tripPkt[256];
+    size_t tripLen = gBridge.buildTrip1(tripPkt, sizeof(tripPkt));
+    if (tripLen > 0) {
+      gLastTripSendMs = sendMs;
+      sendToMmi(tripPkt, tripLen, sendMs);
+    }
+  }
+}
+
+static bool canContinueTick(uint32_t gen, uint32_t deadlineMs, uint32_t reserveMs = RESTORE_RESERVE_MS) {
+  return isBleGenLive(gen) &&
+         crec::remainingBudgetMs(millis(), deadlineMs, reserveMs, ELM_TIMEOUT_MS) >= 120U;
+}
+
+static void publishBoost(float mapKpa, uint32_t t) {
+  if (gHasBaro && (t - gBaroSeenMs) <= BARO_MAX_AGE_MS) {
+    float boostBar = (mapKpa - gBaroKpa) / 100.0f;
+    gBridge.setSample(crec::SIG_BST, static_cast<int32_t>(std::lround(boostBar * 10.0f)),
+                      t);
+    gBridge.setSample(crec::SIG_BSTC, static_cast<int32_t>(std::lround(boostBar * 100.0f)),
+                      t);
+    gBridge.noteBoostMaxDeciKpa(
+        static_cast<int32_t>(std::lround((mapKpa - gBaroKpa) * 10.0f)));
+  }
+}
+
+static bool slowDue(uint32_t now) {
+  return pollDue(POLL_TCU,now) || pollDue(POLL_DIFF,now) || pollDue(POLL_AIR,now);
+}
+
+static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile* profile) {
+  char reply[256] = {};
+  // At most one secondary ECU, including header restoration.
+  uint32_t nowMs = millis();
+  for (uint8_t step = 0; step < 3; ++step) {
+    uint8_t which = static_cast<uint8_t>((gSlowRoundRobin + step) % 3);
+    if (which == 0 && pollDue(POLL_TCU, nowMs)) {
+      gSlowRoundRobin = 1;
+      bool fc = false;
+      if (selectUdsHeader("7E1", "7E9", fc, gen, deadlineMs)) {
+        int32_t gbx = 0;
+        if (canContinueTick(gen, deadlineMs) &&
+            exchangeBounded("221021", reply, sizeof(reply), gen, deadlineMs) &&
+            crec::decodeUdsTcuOilTempC(reply, gbx)) {
+          uint32_t t = millis();
+          gBridge.setSample(crec::SIG_GBX, gbx, t);
+          gBridge.noteGbxMax(gbx);
+          schedulePoll(POLL_TCU, t, profile ? profile->gearbox : 6000U);
+        } else {
+          schedulePoll(POLL_TCU, millis(), 4000U);
+        }
+        if (isBleGenLive(gen) && !restoreObdHeader(fc, gen, deadlineMs)) gNeedObdReset = true;
+      } else {
+        gNeedObdReset = true;
+        schedulePoll(POLL_TCU, millis(), 4000U);
+      }
+      break;
+    } else if (which == 1 && pollDue(POLL_DIFF, nowMs)) {
+      gSlowRoundRobin = 2;
+      bool fc = false;
+      if (selectUdsHeader("71D", "787", fc, gen, deadlineMs)) {
+        bool ok1 = false, ok2 = false;
+        int32_t t1 = -100, t2 = -100;
+        if (canContinueTick(gen, deadlineMs) &&
+            exchangeBounded("222B03", reply, sizeof(reply), gen, deadlineMs)) {
+          ok1 = crec::decodeUdsSportdiffSensor(reply, "622B03", t1);
+        }
+        if (canContinueTick(gen, deadlineMs) &&
+            exchangeBounded("222B04", reply, sizeof(reply), gen, deadlineMs)) {
+          ok2 = crec::decodeUdsSportdiffSensor(reply, "622B04", t2);
+        }
+        if (ok1 || ok2) {
+          int32_t diffMax = (ok1 && ok2) ? (t1 > t2 ? t1 : t2) : (ok1 ? t1 : t2);
+          uint32_t t = millis();
+          gBridge.setSample(crec::SIG_DIFF, diffMax, t);
+          schedulePoll(POLL_DIFF, t, profile ? profile->diff : 10000U);
+        } else {
+          schedulePoll(POLL_DIFF, millis(), 6000U);
+        }
+        if (isBleGenLive(gen) && !restoreObdHeader(fc, gen, deadlineMs)) gNeedObdReset = true;
+      } else {
+        gNeedObdReset = true;
+        schedulePoll(POLL_DIFF, millis(), 6000U);
+      }
+      break;
+    } else if (which == 2 && pollDue(POLL_AIR, nowMs)) {
+      gSlowRoundRobin = 0;
+      bool fc = false;
+      if (selectUdsHeader("755", "7BF", fc, gen, deadlineMs)) {
+        bool gotAny = false;
+        if (canContinueTick(gen, deadlineMs) &&
+            exchangeBounded("222BAE", reply, sizeof(reply), gen, deadlineMs)) {
+          int32_t airp = 0;
+          if (crec::decodeUdsAirAccDeciBar(reply, airp)) {
+            gBridge.setSample(crec::SIG_AIRP, airp, millis());
+            gotAny = true;
+          }
+        }
+        if (canContinueTick(gen, deadlineMs) &&
+            exchangeBounded("222B84", reply, sizeof(reply), gen, deadlineMs)) {
+          int32_t airt = 0;
+          if (crec::decodeUdsAirCompTempC(reply, airt)) {
+            gBridge.setSample(crec::SIG_AIRT, airt, millis());
+            gotAny = true;
+          }
+        }
+        schedulePoll(POLL_AIR, millis(), gotAny ? (profile ? profile->air : 12000U) : 6000U);
+        if (isBleGenLive(gen) && !restoreObdHeader(fc, gen, deadlineMs)) gNeedObdReset = true;
+      } else {
+        gNeedObdReset = true;
+        schedulePoll(POLL_AIR, millis(), 6000U);
+      }
+      break;
+    }
+  }
+
+  flushMmiFrames(gen);
+}
+
+static void groupFallback(const char* name) {
+  gFallback=true;
+  gFallbackAt=millis();
+  gMotionErrors=gTempErrors=0;
+  Serial.printf("[PAGE] %s failed, single queries for 15s\n",name);
+}
+
+// One group per turn. Return to the Wi-Fi and button handlers between groups.
+// Never start the next request with a secondary ECU header still selected.
+static bool groupTick(uint32_t gen) {
+  const uint32_t start = millis();
+  const crec::Page page=gPageLease.active(start);
+  const crec::Profile& profile=crec::PROFILES[page];
+  if (gPage!=page) {
+    gPage=page;
+    gMotionClock = {};
+    gTemperatureClock = {};
+    gSlowPending=false;
+    gLastWasMotion=false;
+    // Pull forward newly visible slow sensors, never push a deadline back.
+    if (page==crec::AIR || page==crec::START || page==crec::ENGINE) {
+      gNextPollMs[POLL_DIFF]=0;
+      if (page==crec::AIR) gNextPollMs[POLL_AIR]=0;
+      else gNextPollMs[POLL_TCU]=0;
+    }
+    Serial.printf("[PAGE] %u fast=%u temp=%u ms\n",unsigned(page),unsigned(profile.fast),unsigned(profile.temperatures));
+  }
+  if (gFallback) {
+    if (start-gFallbackAt < 15000U) return false;
+    gFallback=false;
+    gMotionClock = {};
+    gTemperatureClock = {};
+  }
+  char reply[256] = {};
+  bool motion = gMotionClock.due(start);
+  bool temperatures = gTemperatureClock.due(start);
+  // A very slow adapter must still return temperatures and knock corrections.
+  bool auxiliary = gTemperatureClock.remaining(start)>700U && pollDue(POLL_AUX,start) && slowDue(start);
+  bool backgroundDue = temperatures || pollDue(POLL_KNOCK,start) || pollDue(POLL_BARO,start) || auxiliary;
+  if (motion && (!gLastWasMotion || !backgroundDue)) {
+    gMotionClock.start(start,profile.fast);
+    gLastWasMotion=true;
+    crec::MotionSample v;
+    if (exchangeCmd(crec::FAST_QUERY, reply, sizeof(reply), gen) &&
+        crec::parseMotion(reply,v) && isBleGenLive(gen)) {
+      gMotionErrors=0;
+      uint32_t t=millis();
+      gBridge.setSample(crec::SIG_RPM,v.rpm,t);
+      gBridge.noteRpmMax(v.rpm);
+      gBridge.setSample(crec::SIG_RAIL,v.railBar,t);
+      gBridge.setSample(crec::SIG_SPD,v.speed,t);
+      gBridge.updateSpeed(v.speed,t);
+      gBridge.setSample(crec::SIG_FUEL,(v.fuelClph+5)/10,t);
+      gBridge.updateFuelRate(v.fuelClph*0.01f,t);
+      publishBoost(v.mapDeciKpa*0.1f,t);
+    } else if (++gMotionErrors>=2) {
+      groupFallback("motion");
+    }
+    flushMmiFrames(gen);
+    return true;
+  }
+  gLastWasMotion=false;
+  if (temperatures) {
+    gTemperatureClock.start(start,profile.temperatures);
+    crec::TemperatureSample v;
+    if (exchangeCmd(crec::TEMP_QUERY, reply, sizeof(reply), gen) &&
+        crec::parseTemperatures(reply,v) && isBleGenLive(gen)) {
+      gTempErrors=0;
+      uint32_t t=millis();
+      gBridge.setSample(crec::SIG_OIL,v.oil,t);
+      gBridge.noteOilMax(v.oil);
+      gBridge.setSample(crec::SIG_COOL,v.coolant,t);
+      gBridge.setSample(crec::SIG_IAT,v.intake1,t);
+      gBridge.setSample(crec::SIG_IAT2,v.intake2,t);
+      gBridge.setSample(crec::SIG_VOLT,v.centivolts,t);
+    } else if (++gTempErrors>=2) {
+      groupFallback("temperature");
+    }
+  } else if (pollDue(POLL_BARO,start)) {
+    float baro=0;
+    if (exchangeCmd("0133",reply,sizeof(reply),gen) && crec::decodeMode01Baro(reply,baro)) {
+      gBaroKpa=baro;
+      gHasBaro=true;
+      gBaroSeenMs=millis();
+      schedulePoll(POLL_BARO,gBaroSeenMs,120000U);
+    } else schedulePoll(POLL_BARO,millis(),5000U);
+  } else if (pollDue(POLL_KNOCK,start)) {
+    int32_t knk=0;
+    if (exchangeCmd("22200A200B200C200D200E200F",reply,sizeof(reply),gen) &&
+        crec::decodeUdsKnockWorstDeciDeg(reply,knk)) {
+      gBridge.setSample(crec::SIG_KNK,knk,millis());
+      schedulePoll(POLL_KNOCK,start,profile.knock);
+    } else schedulePoll(POLL_KNOCK,millis(),600U);
+  } else if (auxiliary) {
+    pollSecondary(gen,start+TICK_BUDGET_MS,&profile);
+    schedulePoll(POLL_AUX,millis(),800U);
+    return true;
+  }
+  flushMmiFrames(gen);
+  return true;
+}
+
+// ---- Main CREC Stage 2 Polling Cycle ----
+
+static void pollCarTick() {
+  bool ready = false;
+  uint32_t gen = 0;
+  getBleState(ready, gen);
+  if (!ready) return;
+
+  const uint32_t tickStartMs = millis();
+  const uint32_t deadlineMs = tickStartMs + TICK_BUDGET_MS;
+  uint32_t nowMs = tickStartMs;
+  char reply[256] = {0};
+
+  if (gNeedObdReset) {
+    if (!restoreObdHeader(true, gen, deadlineMs)) {
+      forceBleReconnect("OBD header restore failed");
+      return;
+    }
+    gNeedObdReset = false;
+  }
+
+  if (groupTick(gen)) return;
+  // Each slow ECU gets a separate tick. Refresh motion first and transmit
+  // immediately so the following address changes cannot delay its delivery.
+  const bool slow = gSlowPending;
+  gSlowPending = false;
+  if (canContinueTick(gen, deadlineMs, 0U) && pollDue(POLL_RPM, millis())) {
+    int32_t rpm = 0;
+    if (exchangeBounded("010C", reply, sizeof(reply), gen, deadlineMs, 0U) &&
+        crec::decodeMode01Rpm(reply, rpm)) {
+      uint32_t t = millis();
+      gBridge.setSample(crec::SIG_RPM, rpm, t);
+      gBridge.noteRpmMax(rpm);
+      schedulePoll(POLL_RPM, t, 300U);
+    } else {
+      schedulePoll(POLL_RPM, millis(), 200U);
+    }
+  }
+
+  if (canContinueTick(gen, deadlineMs, 0U) && pollDue(POLL_SPD, millis())) {
+    int32_t spd = 0;
+    if (exchangeBounded("010D", reply, sizeof(reply), gen, deadlineMs, 0U) &&
+        crec::decodeMode01Speed(reply, spd)) {
+      uint32_t t = millis();
+      gBridge.setSample(crec::SIG_SPD, spd, t);
+      gBridge.updateSpeed(spd, t);
+      schedulePoll(POLL_SPD, t, 500U);
+    } else {
+      schedulePoll(POLL_SPD, millis(), 200U);
+    }
+  }
+
+  flushMmiFrames(gen);
+  if (!canContinueTick(gen, deadlineMs)) return;
+
+  if (pollDue(POLL_BOOST, millis()) && canContinueTick(gen, deadlineMs)) {
+    float mapKpa = 0.0f;
+    if (exchangeBounded("22202A", reply, sizeof(reply), gen, deadlineMs) &&
+        crec::decodeUdsMapKpa(reply, mapKpa)) {
+      uint32_t t = millis();
+      schedulePoll(POLL_BOOST, t, 350U);
+      publishBoost(mapKpa,t);
+    } else {
+      schedulePoll(POLL_BOOST, millis(), 1200U);
+    }
+  }
+  if (!slow) {
+    // Never run slow ticks back-to-back. Time spent on a slow block must
+    // not cause it to monopolize the next engine pass.
+    nowMs = millis();
+    // 1. Fast Mode 01 PIDs (Simos 16)
+    if (canContinueTick(gen, deadlineMs, 0U) && pollDue(POLL_BARO, nowMs)) {
+      float baro = 0.0f;
+      if (exchangeBounded("0133", reply, sizeof(reply), gen, deadlineMs, 0U) &&
+          crec::decodeMode01Baro(reply, baro)) {
+        gBaroKpa = baro;
+        gBaroSeenMs = millis();
+        gHasBaro = true;
+        schedulePoll(POLL_BARO, gBaroSeenMs, 120000U);
+      } else {
+        schedulePoll(POLL_BARO, millis(), 5000U);
+      }
+    }
+
+    if (canContinueTick(gen, deadlineMs, 0U) && pollDue(POLL_COOL, nowMs)) {
+      int32_t cool = 0;
+      if (exchangeBounded("0105", reply, sizeof(reply), gen, deadlineMs, 0U) &&
+          crec::decodeMode01Coolant(reply, cool)) {
+        uint32_t t = millis();
+        gBridge.setSample(crec::SIG_COOL, cool, t);
+        schedulePoll(POLL_COOL, t, 4500U);
+      } else {
+        schedulePoll(POLL_COOL, millis(), 2500U);
+      }
+    }
+
+    if (canContinueTick(gen, deadlineMs, 0U) && pollDue(POLL_VOLT, nowMs)) {
+      int32_t cv = 0;
+      if (exchangeBounded("0142", reply, sizeof(reply), gen, deadlineMs, 0U) &&
+          crec::decodeMode01VoltageCentiV(reply, cv)) {
+        uint32_t t = millis();
+        gBridge.setSample(crec::SIG_VOLT, cv, t);
+        schedulePoll(POLL_VOLT, t, 7000U);
+      } else {
+        schedulePoll(POLL_VOLT, millis(), 3000U);
+      }
+    }
+
+    if (canContinueTick(gen, deadlineMs, 0U) && pollDue(POLL_RAIL, nowMs)) {
+      int32_t rail = 0;
+      if (exchangeBounded("0123", reply, sizeof(reply), gen, deadlineMs, 0U) &&
+          crec::decodeMode01FuelRailBar(reply, rail)) {
+        uint32_t t = millis();
+        gBridge.setSample(crec::SIG_RAIL, rail, t);
+        schedulePoll(POLL_RAIL, t, 1200U);
+      } else {
+        schedulePoll(POLL_RAIL, millis(), 2000U);
+      }
+    }
+
+    // Ship fresh Mode 01 values immediately if any arrived before entering UDS
+    flushMmiFrames(gen);
+    if (!canContinueTick(gen, deadlineMs)) return;
+
+    // 2. 01_ECU UDS (7E0/7E8)
+    nowMs = millis();
+    bool doIat = pollDue(POLL_IAT, nowMs);
+    bool doFuel = pollDue(POLL_FUEL, nowMs);
+    bool doOil = pollDue(POLL_OIL, nowMs);
+    bool doKnock = pollDue(POLL_KNOCK, nowMs);
+
+    if (doIat && canContinueTick(gen, deadlineMs)) {
+      int32_t b1 = 0, b2 = 0;
+      if (exchangeBounded("22F477", reply, sizeof(reply), gen, deadlineMs) &&
+          crec::decodeUdsIatBanks(reply, b1, b2)) {
+        uint32_t t = millis();
+        gBridge.setSample(crec::SIG_IAT, b1, t);
+        gBridge.setSample(crec::SIG_IAT2, b2, t);
+        schedulePoll(POLL_IAT, t, 1500U);
+      } else {
+        schedulePoll(POLL_IAT, millis(), 2500U);
+      }
+    }
+    if (doFuel && canContinueTick(gen, deadlineMs)) {
+      float lph = 0.0f;
+      if (exchangeBounded("22204C", reply, sizeof(reply), gen, deadlineMs) &&
+          crec::decodeUdsFuelRateLph(reply, lph)) {
+        uint32_t t = millis();
+        gBridge.setSample(crec::SIG_FUEL, static_cast<int32_t>(std::lround(lph * 10.0f)), t);
+        gBridge.updateFuelRate(lph, t);
+        schedulePoll(POLL_FUEL, t, 1000U);
+      } else {
+        schedulePoll(POLL_FUEL, millis(), 2000U);
+      }
+    }
+    if (doOil && canContinueTick(gen, deadlineMs)) {
+      float oilC = 0.0f;
+      if (exchangeBounded("22202F", reply, sizeof(reply), gen, deadlineMs) &&
+          crec::decodeUdsOilTempC(reply, oilC)) {
+        uint32_t t = millis();
+        int32_t oilFloor = static_cast<int32_t>(std::floor(oilC));
+        gBridge.setSample(crec::SIG_OIL, oilFloor, t);
+        gBridge.noteOilMax(oilFloor);
+        schedulePoll(POLL_OIL, t, 4500U);
+      } else {
+        schedulePoll(POLL_OIL, millis(), 3000U);
+      }
+    }
+    if (doKnock && canContinueTick(gen, deadlineMs)) {
+      int32_t knk = 0;
+      if (exchangeBounded("22200A200B200C200D200E200F", reply, sizeof(reply), gen, deadlineMs) &&
+          crec::decodeUdsKnockWorstDeciDeg(reply, knk)) {
+        uint32_t t = millis();
+        gBridge.setSample(crec::SIG_KNK, knk, t);
+        schedulePoll(POLL_KNOCK, t, 1200U);
+      } else {
+        schedulePoll(POLL_KNOCK, millis(), 2500U);
+      }
+    }
+
+    flushMmiFrames(gen);
+    nowMs = millis();
+    gSlowPending = slowDue(nowMs);
+    return;
+  }
+
+  flushMmiFrames(gen);
+  if (!canContinueTick(gen, deadlineMs)) return;
+  pollSecondary(gen,deadlineMs,nullptr);
+}
+
+void setup() {
+  pinMode(PIN_LED, OUTPUT);
+  setLed(true);
+  pinMode(PIN_BOOT, INPUT_PULLUP);
+
+  Serial.begin(115200);
+  delay(250);
+  Serial.println("\n=== Audi CREC -> MIBDash (ESP32-C3) ===");
+
+  int64_t wireSid = crec::WIRE_SID_BASE;
+  int32_t tripId = crec::TRIP_ID_BASE;
+  loadConfigAndCounters(wireSid, tripId);
+  uint64_t efuseMac = ESP.getEfuseMac();
+  std::snprintf(gDeviceId, sizeof(gDeviceId), "esp32c3-%06lX",
+                static_cast<unsigned long>(efuseMac & 0xFFFFFFULL));
+  gBridge.begin(wireSid, tripId, FW_VERSION, gDeviceId);
+
+  gRxSem = xSemaphoreCreateBinary();
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    Serial.printf("[WIFI] STA disconnected reason=%u\n",
+                  unsigned(info.wifi_sta_disconnected.reason));
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  BLEDevice::init("AudiCREC-ESP32");
+  BLEDevice::setPower(ESP_PWR_LVL_P6);
+#if defined(CONFIG_NIMBLE_ENABLED)
+  BLEDevice::setMTU(128);  // NimBLE starts MTU exchange during connect().
+  esp_timer_create_args_t timerArgs = {};
+  timerArgs.callback = cancelPendingConnect;
+  timerArgs.name = "vlink-connect";
+  if (esp_timer_create(&timerArgs, &gConnectTimer) != ESP_OK)
+    Serial.println("[BLE] Connect timer unavailable; using library timeout");
+#endif
+
+  if (gCfg.wifiSsid.isEmpty()) {
+    startConfigPortal(false);
+    return;
+  }
+
+  Serial.printf("[INIT] SSID='%s' target=%s:%u sid=%lld tripId=%ld (hold BOOT 3s anytime for portal)\n",
+                gCfg.wifiSsid.c_str(), gCfg.udpHost.c_str(),
+                static_cast<unsigned>(gActiveUdpPort), static_cast<long long>(wireSid),
+                static_cast<long>(tripId));
+}
+
+void loop() {
+  uint32_t nowMs = millis();
+  updateStatusLed(nowMs);
+  bool wasPortal = gPortalMode;
+  serviceSerialCli();
+  serviceBootButton(nowMs);
+
+  if (gPortalMode) {
+    if (!wasPortal) return;  // Freshly entered portal; avoid same-iteration check
+    gWebServer.handleClient();
+    // Auto-exit setup portal after 5 minutes when credentials already exist (underflow-safe)
+    if (!gCfg.wifiSsid.isEmpty() &&
+        crec::isElapsedAtLeast(millis(), gPortalStartedMs, PORTAL_TIMEOUT_MS)) {
+      Serial.println("[PORTAL] Timeout reached -> rebooting to normal mode");
+      delay(200);
+      ESP.restart();
+    }
+    delay(10);
+    return;
+  }
+
+  serviceWifi(nowMs);
+  static uint32_t lastStatus = 0;
+  if (nowMs - lastStatus >= 5000U) {
+    lastStatus = nowMs;
+    printBridgeStatus();
+  }
+  // Do not start a blocking scan or another poll while BOOT is held.
+  if (gBootBtnPressedMs != 0) {
+    delay(10);
+    return;
+  }
+
+  // Immediately close the MIBDash session twice on BLE disconnect
+  if (takeDisconnectNotify()) {
+    char discPkt[96];
+    size_t n = gBridge.formatDisconnectPacket(discPkt, sizeof(discPkt));
+    if (n > 0) {
+      sendToMmi(discPkt, n, nowMs);
+      delay(25);
+      sendToMmi(discPkt, n, nowMs);
+      Serial.printf("[UDP] Sent disconnect: %s\n", discPkt);
+    }
+  }
+
+  bool bleReady = false;
+  uint32_t unusedGen = 0;
+  getBleState(bleReady, unusedGen);
+  if (!bleReady) {
+    // Give the MMI association a head start before running an active BLE scan.
+    if (!gWifiWasConnected && nowMs - gLastWifiAttemptMs < 2000U) {
+      delay(20);
+      return;
+    }
+    if (gLastBleAttemptMs == 0 || (nowMs - gLastBleAttemptMs) >= 3500U) {
+      gLastBleAttemptMs = nowMs;
+      connectVLinker();
+    }
+    delay(40);
+    return;
+  }
+
+  pollCarTick();
+  delay(gFallback ? 25 : 5);
+}
