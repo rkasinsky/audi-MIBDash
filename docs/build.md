@@ -1,0 +1,65 @@
+[Overview](../README.md) · [Protocol](protocol.md) · [Русский](README.md)
+
+# Build and test
+
+Run commands from the root of a clean checkout on macOS or Linux. The ESP bridge and MMI application build independently. Only the optional flash command writes to hardware.
+
+## Desktop checks
+
+Install a C++17 compiler, Bash, Node.js 18+ and Python 3.10+. No Python packages are needed.
+
+```sh
+./tools/check.sh
+```
+
+This runs the C++ parser and telemetry tests, exercises the JavaScript embedded in the setup portal, tests the BT2 report parser and checks shell syntax. The tests use local fixtures and open no connection to the car.
+
+## MMI application
+
+Use Git and **JDK 17**. Both `java` and `javac` must be on PATH.
+
+```sh
+./tools/build-mmi.sh
+```
+
+The script fetches [MIBDash ae48d86](https://github.com/L0r3kp/MIBDash/tree/ae48d86153704f53910bdff5484cee1267a16699) into `upstream/MIBDash`, checks and applies [the patch](../patches/crec-allroad.patch), then runs the upstream J9 build. An existing checkout is left untouched. To rebuild an already patched tree, run `sh upstream/MIBDash/mmi/build.sh`.
+
+The output is `upstream/MIBDash/mmi/build/ClusterMapProbe.jar`. The upstream build checks class-file version 46 and disallowed bytecode. The default build omits optional CarDiag listeners. The JAR alone cannot install MIBDash or verify compatibility with a head unit. No vehicle-specific installation or rollback scripts are distributed here.
+
+## Simulator
+
+The simulator needs `zip` and four assets from a compatible MIBDash simulator distribution or your own asset build. Point `P6` at the directory containing `font.bin`, `skin0.yuv.gz`, `skin1.yuv.gz` and `skin2.yuv.gz`. These assets are separate from the Git checkout.
+
+After the MMI build, run the following with your own asset path.
+
+```sh
+P6=/path/to/simulator/dane/mnt/persist/mibdash ./tools/test-mmi.sh
+```
+
+This builds the simulator, then runs the Java tests with disposable settings. The UDP test uses loopback port 19841. Close any other simulator instance first. The upstream simulator build replaces its own `sim/build` and `sim/out` directories, so keep the input assets elsewhere.
+
+To regenerate the five screenshots in `docs/screens/` from synthetic values, run `./tools/preview/render.sh`. The renderer copies only the font and skins to a temporary directory. It reads no trip logs.
+
+## ESP32-C3 bridge
+
+The tested board is the Nologo ESP32-C3 Super Mini with 4 MB flash, USB CDC and the `huge_app` partition scheme. Use Arduino CLI with the Espressif board index configured. The build was tested with core 3.3.5.
+
+```sh
+arduino-cli core install esp32:esp32@3.3.5 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+./firmware/audi_crec_esp32c3/build.sh
+```
+
+For a local board, confirm the serial port with `arduino-cli board list`. The following optional command rebuilds and writes the image. Replace the example port with your board’s port.
+
+```sh
+./firmware/audi_crec_esp32c3/flash.sh /dev/ttyACM0
+```
+
+### First connection
+
+1. Open USB serial at 115200 baud. A board with no stored Wi-Fi network starts the setup portal. To reopen it, hold BOOT for three seconds **after** startup.
+2. Join `AudiCREC-Setup` using the password shown over USB. Open `http://192.168.4.1/`. The portal shows BLE state and live RPM when an adapter responds.
+3. Enter the 2.4 GHz MMI hotspot credentials. Leave the adapter address empty for automatic discovery. Save, then wait for the bridge to restart.
+4. Use the serial command `STATUS` to check Wi-Fi, BLE and MMI port confirmation separately. A connected adapter does not guarantee that the MMI is receiving packets.
+
+Use a trusted hotspot. The telemetry protocol does not encrypt or authenticate packets independently of Wi-Fi. Keep the USB output private. A local [secrets.h example](../firmware/audi_crec_esp32c3/secrets.h.example) is provided for development. Credentials compiled into a build remain in its binary.
