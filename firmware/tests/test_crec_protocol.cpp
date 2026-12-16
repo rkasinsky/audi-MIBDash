@@ -358,6 +358,31 @@ static void testPortalPassword() {
   std::printf("testPortalPassword: OK\n");
 }
 
+static void testTcuModuleTemperature() {
+  int32_t v=0;
+  assert(decodeUdsTcuModuleTempC("62210478",v) && v==80);
+  assert(decodeUdsTcuModuleTempC("62 21 04 81",v) && v==89);
+  assert(decodeUdsTcuModuleTempC("62210482",v) && v==90);
+  assert(!decodeUdsTcuModuleTempC("621021005C",v));
+  assert(!decodeUdsTcuModuleTempC("622104",v));
+  assert(!decodeUdsTcuModuleTempC("6221048200",v));
+  assert(!decodeUdsTcuModuleTempC("7F2231",v));
+  MibBridge b;
+  char pkt[512];
+  b.begin(WIRE_SID_BASE+1, TRIP_ID_BASE+1, "1.3.8-esp32c3");
+  b.setSample(SIG_GBX,92,1000);
+  b.setSample(SIG_TCU_TEMP,90,1000);
+  assert(b.buildCmd1(1000,pkt,sizeof(pkt)) && std::strstr(pkt," gbx=92") && std::strstr(pkt," tcu=90"));
+  b.invalidateTcuTemp();
+  b.setSample(SIG_GBX,93,2100);
+  assert(b.buildCmd1(2100,pkt,sizeof(pkt)) && std::strstr(pkt," tcu=-") && std::strstr(pkt," gbx=93"));
+  b.setSample(SIG_TCU_TEMP,89,3000);
+  assert(b.buildCmd1(3000,pkt,sizeof(pkt)) && std::strstr(pkt," tcu=89"));
+  assert(b.buildCmd1(25001,pkt,sizeof(pkt)) && std::strstr(pkt," tcu=-"));
+  assert(PROFILES[HIGHWAY].air < PROFILES[ENGINE].air);
+  std::puts("testTcuModuleTemperature: OK");
+}
+
 static void testCylinderFrames() {
   MibBridge bridge;
   bridge.begin(WIRE_SID_BASE + 1, TRIP_ID_BASE + 1, "1.3.8-esp32c3","esp32c3-demo");
@@ -371,7 +396,7 @@ static void testCylinderFrames() {
   assert(bridge.buildCmd1(5001,pkt,sizeof(pkt)) && std::strstr(pkt," knk=-") &&
          std::strstr(pkt," k1=- k2=- k3=- k4=- k5=- k6=-"));
   for(int i=0;i<SIG_COUNT;i++) bridge.setSample(static_cast<SignalIdx>(i),-3277,6000);
-  assert(bridge.buildCmd1(8100,pkt,sizeof(pkt))<sizeof(pkt)-1 && std::strstr(pkt," k6=-3277@2100"));
+  assert(bridge.buildCmd1(8100,pkt,sizeof(pkt))<sizeof(pkt)-1 && std::strstr(pkt," tcu=-3277@2100"));
   assert(PROFILES[HIGHWAY].air < PROFILES[AIR].air && PROFILES[ENGINE].air < PROFILES[AIR].air);
   assert(PROFILES[AIR].knock < PROFILES[HIGHWAY].knock);
   std::puts("testCylinderFrames: OK");
@@ -449,6 +474,7 @@ static void testSportUpdates() {
 }
 
 int main() {
+  testTcuModuleTemperature();
   testCylinderFrames();
   testLambda();
   testSportUpdates();

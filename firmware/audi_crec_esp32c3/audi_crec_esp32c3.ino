@@ -150,6 +150,7 @@ enum PollSlot : uint8_t {
   POLL_KNOCK,
   POLL_LAMBDA,
   POLL_TCU,
+  POLL_TCU_TEMP,
   POLL_DIFF,
   POLL_AIR,
   POLL_AUX,
@@ -1028,6 +1029,25 @@ static bool slowDue(uint32_t now) {
   return pollDue(POLL_TCU,now) || pollDue(POLL_DIFF,now) || pollDue(POLL_AIR,now);
 }
 
+// Called only on an already successful 7E1/7E9 visit. TEMPS keeps
+// page ID ENGINE for compatibility. The fluid reading always comes first.
+static void pollTcuModuleTemp(uint32_t gen, uint32_t deadlineMs) {
+  const uint32_t now = millis();
+  if (gPageLease.active(now) != crec::ENGINE || !pollDue(POLL_TCU_TEMP, now)) return;
+  const uint32_t budget = crec::remainingBudgetMs(now, deadlineMs, RESTORE_RESERVE_MS, 450U);
+  if (budget < 300U || !isBleGenLive(gen)) return;
+  int32_t temp = 0;
+  char reply[96] = {};
+  if (exchangeCmd("222104", reply, sizeof(reply), gen, budget) &&
+      isBleGenLive(gen) && crec::decodeUdsTcuModuleTempC(reply, temp)) {
+    gBridge.setSample(crec::SIG_TCU_TEMP, temp, millis());
+    schedulePoll(POLL_TCU_TEMP, millis(), 6000U);
+  } else {
+    gBridge.invalidateTcuTemp();
+    schedulePoll(POLL_TCU_TEMP, millis(), 30000U);
+  }
+}
+
 static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile* profile) {
   char reply[256] = {};
   // At most one secondary ECU, including header restoration.
@@ -1046,6 +1066,7 @@ static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile
           gBridge.setSample(crec::SIG_GBX, gbx, t);
           gBridge.noteGbxMax(gbx);
           schedulePoll(POLL_TCU, t, profile ? profile->gearbox : 6000U);
+          if (profile) pollTcuModuleTemp(gen, deadlineMs);
         } else {
           schedulePoll(POLL_TCU, millis(), 4000U);
         }
@@ -1157,7 +1178,7 @@ static bool groupTick(uint32_t gen) {
       gNextPollMs[POLL_DIFF]=0;
       gNextPollMs[POLL_TCU]=0;
     }
-    if (page==crec::HIGHWAY || page==crec::ENGINE) gNextPollMs[POLL_AIR]=0;
+    if (page==crec::HIGHWAY) gNextPollMs[POLL_AIR]=0;
     if (page==crec::AIR) gNextPollMs[POLL_KNOCK]=0;  // legacy page 4 = STAGE 2
     Serial.printf("[PAGE] %u fast=%u temp=%u ms\n",unsigned(page),unsigned(profile.fast),unsigned(profile.temperatures));
   }

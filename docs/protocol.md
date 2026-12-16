@@ -52,11 +52,11 @@ Values are target periods in milliseconds. The fast request groups RPM, manifold
 | Background | 0 | 1000 | 4000 | 1800 | 10000 | 18000 | 20000 |
 | SPORT | 1 | 333 | 2600 | 1300 | 11500 | 21000 | 22000 |
 | HIGHWAY | 2 | 500 | 2700 | 1500 | 8500 | 18000 | 12000 |
-| TEMPS | 3 | 500 | 2300 | 1400 | 6500 | 10500 | 12000 |
+| TEMPS | 3 | 500 | 2300 | 1400 | 6500 | 10500 | 18000 |
 | STAGE 2 | 4 | 500 | 2800 | 900 | 9000 | 18000 | 20000 |
 | START | 5 | 900 | 2300 | 1700 | 5500 | 7500 | 18000 |
 
-The engine returns all six timing corrections in one grouped read. The bridge publishes the same sample as both `knk` (worst signed correction) and `k1` through `k6` in cylinder order. An older bridge may send only `knk`. Missing individual readings must remain unavailable. Reservoir pressure and compressor temperature share a visit to the suspension controller.
+The engine returns all six timing corrections in one grouped read. The bridge publishes the same sample as both `knk` (worst signed correction) and `k1` through `k6` in cylinder order. An older bridge may send only `knk`. Missing individual readings must remain unavailable. Reservoir pressure and compressor temperature share a visit to the suspension controller. HIGHWAY displays both under the consumption scale. On TEMPS, the optional controller temperature (DID `2104`, one byte minus 40) is polled only after a successful fluid read (DID `1021`) with enough time left to restore the ECU header. A failed query invalidates the TCU value and backs off for 30 seconds. Check the module identification and scaling on the target controller. The ATF colour thresholds do not apply to the electronics.
 
 SPORT also requests Mode 01 PID 34 separately when the primary data and due secondary work allow it. The nominal interval is 1 s with 5 s retry delay after a failure. Single-query fallback omits this optional channel. Never infer mixture safety from a single sensor or a stale sample. The dial spans 0.50 to 1.50 with 1.00 at the centre. The number can still display 2.00 during overrun.
 
@@ -72,7 +72,7 @@ Two consecutive failures of a grouped request trigger a 15-second fallback to in
 | `rail`, `knk`, `k1` … `k6` | bar, 0.1° per correction | 4 s |
 | `iat`, `iat2`, `fuel` | °C, °C, 0.1 L/h | 8 s |
 | `oil`, `cool` | °C | 15 s |
-| `gbx` | °C | 22 s |
+| `gbx`, `tcu` | °C, transmission fluid and controller respectively | 22 s |
 | `volt` | 0.01 V | 25 s |
 | `diff`, `airp` | °C, 0.1 bar | 40 s |
 | `airt` | °C | 50 s |

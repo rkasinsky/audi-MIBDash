@@ -39,6 +39,7 @@ enum SignalIdx : uint8_t {
   SIG_RAIL,
   SIG_LAMBDA,
   SIG_K1, SIG_K2, SIG_K3, SIG_K4, SIG_K5, SIG_K6,
+  SIG_TCU_TEMP,
   SIG_COUNT
 };
 
@@ -68,6 +69,7 @@ static constexpr SignalSpec SIGNAL_SPECS[SIG_COUNT] = {
     // Current cylinder retard in tenths of a degree from the same request as knk.
     {"k1", 4000}, {"k2", 4000}, {"k3", 4000},
     {"k4", 4000}, {"k5", 4000}, {"k6", 4000},
+    {"tcu", 22000},   // gearbox electronics, independent of fluid temperature
 };
 
 static inline void appendFmt(char* buf, size_t cap, size_t& pos, const char* fmt, ...) {
@@ -401,6 +403,15 @@ static inline bool decodeUdsKnockWorstDeciDeg(const char* raw, int32_t& worstDec
   return true;
 }
 
+// Transmission controller DID 2104 uses a single offset byte. DID 1021
+// is a different two-byte channel for the transmission fluid.
+static inline bool decodeUdsTcuModuleTempC(const char* raw, int32_t& out) {
+  uint8_t bytes[16];
+  if (parseHexBytes(raw, "622104", bytes, sizeof(bytes)) != 4) return false;
+  out = static_cast<int32_t>(bytes[3]) - 40;
+  return true;
+}
+
 static inline bool decodeUdsTcuOilTempC(const char* raw, int32_t& gbxCOut) {
   uint8_t b[16];
   if (parseHexBytes(raw, "621021", b, sizeof(b)) < 5) return false;
@@ -483,13 +494,8 @@ class MibBridge {
     return true;
   }
 
-  void invalidateLambda() {
-    if (ch_[SIG_LAMBDA].active) {
-      ch_[SIG_LAMBDA].active = false;
-      ch_[SIG_LAMBDA].fresh = false;
-      ch_[SIG_LAMBDA].invalidated = true;
-    }
-  }
+  void invalidateLambda() { invalidateSignal(SIG_LAMBDA); }
+  void invalidateTcuTemp() { invalidateSignal(SIG_TCU_TEMP); }
 
   void noteRpmMax(int32_t rpm) {
     if (!hasMaxRpm_ || rpm > maxRpm_) {
@@ -686,6 +692,14 @@ class MibBridge {
     int32_t value = 0;
     uint32_t seenMs = 0;
   };
+
+  void invalidateSignal(SignalIdx idx) {
+    if (ch_[idx].active) {
+      ch_[idx].active = false;
+      ch_[idx].fresh = false;
+      ch_[idx].invalidated = true;
+    }
+  }
 
   void resetLiveSignals() {
     for (int i = 0; i < SIG_COUNT; ++i) {
