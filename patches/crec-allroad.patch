@@ -182,10 +182,10 @@ index 0000000..123b600
 +}
 diff --git a/mmi/sim/tests/LoadTest.java b/mmi/sim/tests/LoadTest.java
 new file mode 100644
-index 0000000..404f287
+index 0000000..2541b2d
 --- /dev/null
 +++ b/mmi/sim/tests/LoadTest.java
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,93 @@
 +package local.mibdash;
 +import java.lang.reflect.*;
 +import java.util.Arrays;
@@ -210,21 +210,35 @@ index 0000000..404f287
 +    }
 +    public static void main(String[] args) throws Exception {
 +        Screen s=Screen.load();
++        Method box=Screen.class.getDeclaredMethod("gearboxState");
++        box.setAccessible(true);
++        int[] temperatures={95,99,100,105,106,107,106,105,104,103,100,99,97,96,99,107};
++        int[] levels=      { 0, 0,  1,  1,  1,  2,  2,  2,  2,  1,  1, 1, 1, 0, 0,  2};
++        for(int i=0;i<temperatures.length;i++){
++            input("gbx="+temperatures[i]);
++            assert ((Integer)box.invoke(null)).intValue()==levels[i] : "gearbox step "+i;
++            assert "GBX HOT!".equals(reason("critReason"))==(levels[i]==2);
++            assert reason("warnReason")==null : "amber should stay local";
++        }
++        input("gbx=-");
++        assert ((Integer)box.invoke(null)).intValue()==0;
++        input("gbx=105");
++        assert ((Integer)box.invoke(null)).intValue()==1 : "missing reading must clear red";
 +        input("full=1 gbx=95 rpm=1000 lam=880");
 +        assert Obd.get(Obd.LAMBDA)==880;
 +        assert reason("critReason")==null && reason("warnReason")==null;
 +        input("gbx=104 iat=51 lam=800@3001");
 +        assert Obd.get(Obd.LAMBDA)==Trip.NONE;
 +        assert reason("critReason")==null && "WARN IAT".equals(reason("warnReason"));
-+        input("gbx=105 iat=40 lam=2000");
++        input("gbx=107 iat=40 lam=2000");
 +        assert Obd.get(Obd.LAMBDA)==2000 && "GBX HOT!".equals(reason("critReason"));
-+        input("gbx=102 lam=-");
++        input("gbx=104 lam=-");
 +        assert Obd.get(Obd.LAMBDA)==Trip.NONE && "GBX HOT!".equals(reason("critReason"));
-+        input("gbx=101 lam=2001");
++        input("gbx=103 lam=2001");
 +        assert Obd.get(Obd.LAMBDA)==Trip.NONE && reason("critReason")==null;
 +        input("gbx=99 iat=62 cool=102 oil=98 lam=0");
 +        assert Obd.get(Obd.LAMBDA)==Trip.NONE && "IAT HOT!".equals(reason("critReason"));
-+        input("gbx=105");
++        input("gbx=107");
 +        assert "GBX + IAT!".equals(reason("critReason"));
 +        input("gbx=- iat=- cool=- rail=231");
 +        assert "RAIL!".equals(reason("critReason"));
@@ -1650,7 +1664,7 @@ index 1b4a346..7a4705b 100644
          synchronized (L) {
              return packets;
 diff --git a/mmi/src/local/mibdash/Screen.java b/mmi/src/local/mibdash/Screen.java
-index b182ba7..96121f2 100644
+index b182ba7..1271a6f 100644
 --- a/mmi/src/local/mibdash/Screen.java
 +++ b/mmi/src/local/mibdash/Screen.java
 @@ -12,7 +12,7 @@ import java.util.zip.GZIPInputStream;
@@ -1879,7 +1893,7 @@ index b182ba7..96121f2 100644
      static final int TILE_X0 = 163;
      static final int TILE_W = 150;
      static final int TILE_GAP = 12;
-@@ -844,68 +867,715 @@ final class Screen {
+@@ -844,68 +867,716 @@ final class Screen {
          return TILE_X0 + (3 - n) * (TILE_W + TILE_GAP) / 2 + i * (TILE_W + TILE_GAP);
      }
  
@@ -1887,8 +1901,9 @@ index b182ba7..96121f2 100644
 +     * Slots: 0=OIL, 1=COOL, 2=GBX, 3=DIFF, 4=IAT, 5=AIRT, 6/7=individual IAT banks. */
 +    private static final int[] thermalLatch = new int[8];
 +    private static final int HYST_C = 3;
-+    private static final int GBX_AMBER = 95;
-+    private static final int GBX_HOT = 105;
++    // Display thresholds only. On cooling, keep amber through 97 and red through 104.
++    private static final int GBX_AMBER = 100;
++    private static final int GBX_HOT = 107;
 +
 +    private static int gearboxState() {
 +        return thermalState(2, Obd.get(Obd.GBX), GBX_AMBER, GBX_HOT);
@@ -2634,7 +2649,7 @@ index b182ba7..96121f2 100644
      }
  
      /* DPF page: soot calculated / measured (manufacturer data, later), the
-@@ -1045,7 +1715,7 @@ final class Screen {
+@@ -1045,7 +1716,7 @@ final class Screen {
                  left(lines[i], F_VALUE, x, 124 + i * 18, C_DIM);
              }
          }
@@ -2643,7 +2658,7 @@ index b182ba7..96121f2 100644
      }
  
      private void warnValues(int arg) {
-@@ -1076,97 +1746,235 @@ final class Screen {
+@@ -1076,97 +1747,235 @@ final class Screen {
          }
      }
  
@@ -2956,7 +2971,7 @@ index b182ba7..96121f2 100644
      }
  
      private static String join(String a, String b) {
-@@ -1344,7 +2152,7 @@ final class Screen {
+@@ -1344,7 +2153,7 @@ final class Screen {
                  centre(below, F_SMALL, cx, 214, bc);
              }
          }
@@ -2965,7 +2980,7 @@ index b182ba7..96121f2 100644
      }
  
      /* ------------------------------------------------------ fault codes */
-@@ -1839,7 +2647,7 @@ final class Screen {
+@@ -1839,7 +2648,7 @@ final class Screen {
          centre(String.valueOf(numbers[1]), F_MID, 566, 130, C_TEXT);
          centre(String.valueOf(numbers[2]), F_MID, 566, 180, C_TEXT);
          if (st == Game.RUNNING) {
@@ -2974,7 +2989,7 @@ index b182ba7..96121f2 100644
              return;
          }
          boolean drive = Menu.driving();
-@@ -1854,14 +2662,14 @@ final class Screen {
+@@ -1854,14 +2663,14 @@ final class Screen {
              if (drive) {
                  centre(t(T_DRIVE), F_TITLE, pcx, py0 + 12, C_AMBER);
                  centre(t(T_DRIVE2), F_SMALL, pcx, py0 + 44, C_DIM);
