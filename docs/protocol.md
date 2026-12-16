@@ -62,6 +62,12 @@ SPORT also requests Mode 01 PID 34 separately when the primary data and due seco
 
 Two consecutive failures of a grouped request trigger a 15-second fallback to individual queries. Count unique sample times when measuring performance. Packet count and display animation rate can both exceed the sensor update rate.
 
+## TEMPS calculations on the MMI
+
+The lower row pairs the two intake banks with ATF change and the sport differential. The ESP sends the higher of the two valid differential temperatures, or the one available value. If neither sensor reports, the last reading expires.
+
+The MMI keeps a short in-memory history of accepted gearbox fluid temperatures. The number under ATF is the latest measured value minus its value 60 seconds earlier, rounded to whole degrees. If the earlier time falls between valid readings, it is interpolated. The session starts empty and all pages collect history. Missing or stale readings, a link timeout, a session change or a clock reversal restart the window. Until a minute is available the field shows two dashes. A zero is a valid change after rounding. This calculation does not use TCU temperature or change the polling schedule.
+
 ## Live values
 
 | Keys | Wire units | Bridge expiry |

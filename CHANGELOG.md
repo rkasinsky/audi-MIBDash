@@ -7,7 +7,7 @@ The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is v
 ## Unreleased · 1.5.4 candidate / ESP32-C3 1.3.8
 
 - SPORT combines worst ignition retard, boost and measured lambda. All four temperature fields follow the HIGHWAY ordering.
-- TEMPS groups engine oil and coolant on the left, transmission fluid and controller temperatures on the right. Both intake banks and the sport differential have separate readings below.
+- TEMPS groups engine oil and coolant on the left, transmission fluid and controller temperatures on the right. The lower row shows both intake banks, the signed ATF change over the latest minute and the warmer of the two sport differential readings.
 - HIGHWAY places reservoir pressure, air compressor temperature (COMPR) and voltage below the consumption scale.
 - STAGE 2 pairs the rail pressure bar with six cylinder corrections. Voltage stays in the lower row. The bridge publishes the individual values from the existing grouped read.
 - The live RPM gauge is removed from the five telemetry pages. RPM-based status and alerts remain active.

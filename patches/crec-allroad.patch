@@ -22,6 +22,92 @@ index c61e673..3d94161 100644
                      tripAt = now;
                      send(sock, mmi, "TRIP1 id=1 dist=12345 time=900 fuel=980 vmax=" + Math.max(spd, 128)
                              + " bst=1640 rpm=3900 oil=" + oil + " gbx=" + gbx + " regen=" + (regen >= 2 ? 300 : 0));
+diff --git a/mmi/sim/tests/AtfTrendTest.java b/mmi/sim/tests/AtfTrendTest.java
+new file mode 100644
+index 0000000..c516d69
+--- /dev/null
++++ b/mmi/sim/tests/AtfTrendTest.java
+@@ -0,0 +1,80 @@
++package local.mibdash;
++
++import java.lang.reflect.Method;
++
++/** Drive the production CMD1 receiver with a deterministic clock, no real waiting. */
++public final class AtfTrendTest {
++    private static Method parse;
++    private static int sid=400;
++    private static int seq;
++    private static final long end=System.currentTimeMillis()-100L;
++
++    private static void packet(long offset,String payload)throws Exception {
++        parse.invoke(null,"CMD1 src=esp32c3-test sid="+sid+" n="+(++seq)+" "+payload,"sim",end+offset);
++    }
++
++    private static void expect(int expected) {
++        int value=Obd.atfChange();
++        if(value!=expected)throw new AssertionError("Expected "+expected+", got "+value);
++    }
++
++    // Full frames repeat the same sample with its original age between polls.
++    private static void minute(int earlier,int current)throws Exception {
++        ++sid;
++        for(int t=-60000;t<=0;t+=2000){
++            int age=(t+60000)%10000;
++            packet(t,"full=1 gbx="+(t<0?earlier:current)+"@"+age+" rpm=1100");
++            if(t<0)expect(Trip.NONE);
++        }
++        expect(current-earlier);
++    }
++
++    public static void main(String[] args)throws Exception {
++        parse=Obd.class.getDeclaredMethod("parseAt",String.class,String.class,long.class);
++        parse.setAccessible(true);
++        minute(100,105);
++        packet(0,"gbx=105@0"); expect(5);
++        packet(0,"gbx=-"); expect(Trip.NONE);
++        packet(0,"gbx=101"); expect(Trip.NONE);
++        minute(106,105);
++        packet(0,"disc=1 full=1"); expect(Trip.NONE);
++        minute(94,94);
++        ++sid;packet(0,"gbx=98");expect(Trip.NONE);
++
++        // At -60 s the interpolated baseline is midway between 90 and 94.
++        ++sid;
++        for(int t=-65000;t<0;t+=1000){
++            if(t==-65000)packet(t,"gbx=90");
++            else if((t+55000)%10000==0)packet(t,"gbx=94");
++            else packet(t,"rpm=900");
++        }
++        packet(0,"gbx=96");expect(4);
++        // A duplicate with an older sequence number must not alter history.
++        parse.invoke(null,"CMD1 src=esp32c3-test sid="+sid+" n=1 gbx=50","sim",end);
++        expect(4);
++        // A long uninterrupted drive wraps the ring without losing the last minute.
++        ++sid;
++        for(int t=-180;t<=0;t++)packet(1000L*t,"gbx="+(90+(t+180)/10));
++        expect(6);
++        // A repeated full snapshot is not a fresh ATF sample.
++        ++sid;
++        for(int t=-60000;t<=0;t+=1000){
++            int age=(t+60000)%11000;
++            packet(t,"full=1 gbx=90@"+age+" rpm=850");
++        }
++        expect(Trip.NONE);
++        // A lost link, stale gearbox channel, reverse clock, or a missing field
++        // in a full frame must force a new history window.
++        ++sid;
++        for(int t=-70000;t<=-10000;t+=2000)packet(t,"gbx=89");
++        packet(0,"gbx=98");expect(Trip.NONE);
++        ++sid;
++        for(int t=-90000;t<=-30000;t+=2000)packet(t,"gbx=91");
++        for(int t=-28000;t<0;t+=2000)packet(t,"rpm=950");
++        packet(0,"gbx=101");expect(Trip.NONE);
++        minute(80,85);packet(-10,"gbx=85");expect(Trip.NONE);
++        minute(80,85);packet(0,"full=1 rpm=1500");expect(Trip.NONE);
++        minute(80,85);packet(0,"gbx=88@22001");expect(Trip.NONE);
++        System.out.println("ATF OK: minute, interpolation, wrap, age, duplicates, gaps, disconnect and session change");
++    }
++}
 diff --git a/mmi/sim/tests/BlackTest.java b/mmi/sim/tests/BlackTest.java
 new file mode 100644
 index 0000000..ff88bb0
@@ -1161,7 +1247,7 @@ index 19305e6..174841d 100644
          failed = true;
          Menu.log(new StringBuffer("navi label: off after an error (").append(where).append("): ").append(String.valueOf(t)).toString());
 diff --git a/mmi/src/local/mibdash/Obd.java b/mmi/src/local/mibdash/Obd.java
-index 1b4a346..ea1e14e 100644
+index 1b4a346..ff2f87a 100644
 --- a/mmi/src/local/mibdash/Obd.java
 +++ b/mmi/src/local/mibdash/Obd.java
 @@ -78,14 +78,37 @@ final class Obd implements Runnable {
@@ -1386,12 +1472,16 @@ index 1b4a346..ea1e14e 100644
      /* P5: a command to the ESP32 ("DTC READ"), false if it was never heard. */
      static boolean sendToEsp(String cmd) {
          java.net.InetAddress a;
-@@ -386,12 +474,205 @@ final class Obd implements Runnable {
+@@ -386,12 +474,212 @@ final class Obd implements Runnable {
      }
  
      private static int parse(String text, String from) {
 -        long now = System.currentTimeMillis();
 -        int i = 0;
++        return parseAt(text, from, System.currentTimeMillis());
++    }
++
++    private static int parseAt(String text, String from, long now) {
 +        if (text == null) {
 +            synchronized (L) {
 +                return packets;
@@ -1408,7 +1498,6 @@ index 1b4a346..ea1e14e 100644
 +            }
 +        }
 +        p = hdrEnd;
-+        long now = System.currentTimeMillis();
 +        // First pass: validate syntax and extract src, sid, n, full=1, disc=1, and verify payload presence.
 +        String pktSrc = null;
 +        long pktSid = Long.MIN_VALUE;
@@ -1554,6 +1643,10 @@ index 1b4a346..ea1e14e 100644
 +            }
 +
 +            boolean sessionReset = switching || (pktSid != Long.MIN_VALUE && srcSid != Long.MIN_VALUE && pktSid > srcSid);
++            if (!ownerAlive || sessionReset || isDisc || activeSid != pktSid ||
++                    (pktSid == Long.MIN_VALUE && pktSeq >= 0 && pktSeq <= 2 && srcSeq > 10)) {
++                resetAtfHistory();
++            }
 +            if (sessionReset) {
 +                for (int c = 0; c < when.length; c++) {
 +                    when[c] = 0;
@@ -1595,7 +1688,7 @@ index 1b4a346..ea1e14e 100644
              while (i < len) {
                  while (i < len && text.charAt(i) <= ' ') {
                      i++;
-@@ -410,17 +691,49 @@ final class Obd implements Runnable {
+@@ -410,21 +698,115 @@ final class Obd implements Runnable {
                          }
                          for (int j = 0; j < KEYS.length; j++) {
                              if (KEYS[j].equals(k)) {
@@ -1647,10 +1740,76 @@ index 1b4a346..ea1e14e 100644
 +                    }
 +                }
 +            }
++            rememberAtf(now);
              return packets;
          }
      }
-@@ -452,12 +765,43 @@ final class Obd implements Runnable {
+ 
++    /* ATF history lives in the accepted stream, independent of the visible page.
++     * Guarded by L. At most one point per second, plus room for the 22 s TTL
++     * either side of the minute boundary. No extra OBD queries or file writes. */
++    private static final long ATF_WINDOW = 60000L;
++    private static final int ATF_CAPACITY = 96;
++    private static final long[] atfTime = new long[ATF_CAPACITY];
++    private static final int[] atfTemp = new int[ATF_CAPACITY];
++    private static int atfNext, atfCount;
++    private static long atfSince;
++    private static int atfDelta = Trip.NONE;
++
++    private static void resetAtfHistory() {
++        atfNext = atfCount = 0;
++        atfDelta = Trip.NONE;
++    }
++
++    private static void rememberAtf(long now) {
++        long t = when[GBX];
++        int temp = value[GBX];
++        if (t <= 0 || t > now || now-t > limitMs(GBX) || temp < -32768 || temp > 32767) {
++            resetAtfHistory();
++            return;
++        }
++        if (atfCount > 0) {
++            int last = (atfNext+ATF_CAPACITY-1)%ATF_CAPACITY;
++            long gap = t-atfTime[last];
++            // A repeated full frame carries the original sample age.
++            if (gap < 1000L) return;
++            if (gap > limitMs(GBX)) resetAtfHistory();
++        }
++        if (atfCount == 0) atfSince = now;
++        atfTime[atfNext] = t;
++        atfTemp[atfNext] = temp;
++        atfNext = (atfNext+1)%ATF_CAPACITY;
++        if (atfCount < ATF_CAPACITY) atfCount++;
++        atfDelta = Trip.NONE;
++        long target = t-ATF_WINDOW;
++        if (target < atfSince) return;
++        // Use measured sample times. Interpolate only between consecutive,
++        // valid readings bracketing t-60 s. Round the signed delta once.
++        for (int k=2;k<=atfCount;k++) {
++            int a = (atfNext+ATF_CAPACITY-k)%ATF_CAPACITY;
++            if (atfTime[a] > target) continue;
++            int b = (a+1)%ATF_CAPACITY;
++            long span = atfTime[b]-atfTime[a];
++            long delta = (temp-atfTemp[a])*span - (atfTemp[b]-atfTemp[a])*(target-atfTime[a]);
++            atfDelta = (int)((delta + (delta<0 ? -span/2 : span/2))/span);
++            return;
++        }
++    }
++
++    static int atfChange() {
++        long now = System.currentTimeMillis();
++        synchronized (L) {
++            if (atfCount==0 || linkDown || now<lastPacketMs || now-lastPacketMs>4500L ||
++                    when[GBX]==0 || now<when[GBX] || now-when[GBX]>limitMs(GBX)) return Trip.NONE;
++            int last = (atfNext+ATF_CAPACITY-1)%ATF_CAPACITY;
++            return value[GBX]==atfTemp[last] && now-atfTime[last]<=limitMs(GBX) ? atfDelta : Trip.NONE;
++        }
++    }
++
+     /* "menu=on" from the ESP32: the same as "mibdash.sh menu-on" (a file in
+      * /tmp, so it is gone after every MMI restart until the ESP32 asks again). */
+     private static void enableMenu(String from) {
+@@ -452,12 +834,43 @@ final class Obd implements Runnable {
          }
      }
  
@@ -1696,7 +1855,7 @@ index 1b4a346..ea1e14e 100644
              if (w == 0 || now - w > limit || now < w) {
                  return Integer.MIN_VALUE;
              }
-@@ -465,6 +809,53 @@ final class Obd implements Runnable {
+@@ -465,6 +878,53 @@ final class Obd implements Runnable {
          }
      }
  
@@ -1751,7 +1910,7 @@ index 1b4a346..ea1e14e 100644
          synchronized (L) {
              return packets;
 diff --git a/mmi/src/local/mibdash/Screen.java b/mmi/src/local/mibdash/Screen.java
-index b182ba7..c10470c 100644
+index b182ba7..4d1e428 100644
 --- a/mmi/src/local/mibdash/Screen.java
 +++ b/mmi/src/local/mibdash/Screen.java
 @@ -12,7 +12,7 @@ import java.util.zip.GZIPInputStream;
@@ -1994,7 +2153,7 @@ index b182ba7..c10470c 100644
          }
      }
  
-@@ -830,82 +853,668 @@ final class Screen {
+@@ -830,82 +853,679 @@ final class Screen {
          left(open.toString(), F_TITLE, x, 186, acc);
      }
  
@@ -2604,11 +2763,13 @@ index b182ba7..c10470c 100644
 +        centre(lang()==1?"OIL":"OLEJ",F_LABEL,manual?280:TEMP_X[0],70,C_DIM);
 +        centre(lang()==1?"COOLANT":"PŁYN",F_LABEL,manual?520:TEMP_X[1],70,C_DIM);
 +        if (black()) rect(170,178,460,1,B_RULE,255);
-+        centre("IAT B1 °C",F_LABEL,240,185,C_DIM);
-+        centre("IAT B2 °C",F_LABEL,400,185,C_DIM);
-+        centre("SPORTDIFF °C",F_LABEL,560,185,C_DIM);
-+        rect(320,190,1,34,black()?B_RULE:C_SEP,255);
-+        rect(480,190,1,34,black()?B_RULE:C_SEP,255);
++        centre("IAT B1 °C",F_LABEL,TEMP_X[0],185,C_DIM);
++        centre("IAT B2 °C",F_LABEL,TEMP_X[1],185,C_DIM);
++        if (!manual) centre("ATF °C/min",F_LABEL,TEMP_X[2],185,C_DIM);
++        centre("DIFF °C",F_LABEL,manual?520:TEMP_X[3],185,C_DIM);
++        rect(280,193,1,27,black()?B_RULE:C_SEP,255);
++        rect(400,181,1,46,C_SEP,255);
++        if (!manual) rect(520,193,1,27,black()?B_RULE:C_SEP,255);
 +    }
 +
 +    private void temperatureValue(int cx, int value, int[] color) {
@@ -2647,11 +2808,20 @@ index b182ba7..c10470c 100644
 +        for (int bank=0;bank<2;bank++) {
 +            int temp=live ? Obd.get(bank==0 ? Obd.IAT : Obd.IAT2) : Trip.NONE;
 +            int[] col=thermalZoneColor(6+bank,temp,Trip.NONE,50,60);
-+            centre(number(temp),F_MID,240+bank*160,201,black()?blackValue(temp,col):col);
++            centre(number(temp),F_MID,TEMP_X[bank],201,black()?blackValue(temp,col):col);
 +        }
 +        int diff=live ? Obd.get(Obd.DIFF) : Trip.NONE;
 +        int[] dc=thermalZoneColor(3,diff,35,90,105);
-+        centre(number(diff),F_MID,560,201,black()?blackValue(diff,dc):dc);
++        centre(number(diff),F_MID,manual?520:TEMP_X[3],201,black()?blackValue(diff,dc):dc);
++        if (!manual) {
++            int delta = live ? Obd.atfChange() : Trip.NONE;
++            String digits = number(delta);
++            // The numeric font has a minus glyph but no plus sign.
++            int extra = delta>0 ? width("+",F_TITLE)+1 : 0;
++            int x=TEMP_X[2]-(width(digits,F_MID)+extra)/2;
++            if (delta>0) left("+",F_TITLE,x,205,C_TEXT);
++            left(digits,F_MID,x+extra,201,delta==Trip.NONE?C_DIM:C_TEXT);
++        }
 +    }
 +
 +    private static final String[] CYLINDERS = {"1","2","3","4","5","6"};
@@ -2722,7 +2892,7 @@ index b182ba7..c10470c 100644
      }
  
      /* DPF page: soot calculated / measured (manufacturer data, later), the
-@@ -1045,7 +1654,7 @@ final class Screen {
+@@ -1045,7 +1665,7 @@ final class Screen {
                  left(lines[i], F_VALUE, x, 124 + i * 18, C_DIM);
              }
          }
@@ -2731,7 +2901,7 @@ index b182ba7..c10470c 100644
      }
  
      private void warnValues(int arg) {
-@@ -1076,97 +1685,245 @@ final class Screen {
+@@ -1076,97 +1696,245 @@ final class Screen {
          }
      }
  
@@ -3058,7 +3228,7 @@ index b182ba7..c10470c 100644
      }
  
      private static String join(String a, String b) {
-@@ -1344,7 +2101,7 @@ final class Screen {
+@@ -1344,7 +2112,7 @@ final class Screen {
                  centre(below, F_SMALL, cx, 214, bc);
              }
          }
@@ -3067,7 +3237,7 @@ index b182ba7..c10470c 100644
      }
  
      /* ------------------------------------------------------ fault codes */
-@@ -1839,7 +2596,7 @@ final class Screen {
+@@ -1839,7 +2607,7 @@ final class Screen {
          centre(String.valueOf(numbers[1]), F_MID, 566, 130, C_TEXT);
          centre(String.valueOf(numbers[2]), F_MID, 566, 180, C_TEXT);
          if (st == Game.RUNNING) {
@@ -3076,7 +3246,7 @@ index b182ba7..c10470c 100644
              return;
          }
          boolean drive = Menu.driving();
-@@ -1854,14 +2611,14 @@ final class Screen {
+@@ -1854,14 +2622,14 @@ final class Screen {
              if (drive) {
                  centre(t(T_DRIVE), F_TITLE, pcx, py0 + 12, C_AMBER);
                  centre(t(T_DRIVE2), F_SMALL, pcx, py0 + 44, C_DIM);

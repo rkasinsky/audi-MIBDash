@@ -16,6 +16,8 @@ public final class Render {
         Sim.view = new JPanel();
         Method parse = Obd.class.getDeclaredMethod("parse", String.class, String.class);
         parse.setAccessible(true);
+        Method parseAt = Obd.class.getDeclaredMethod("parseAt", String.class, String.class, long.class);
+        parseAt.setAccessible(true);
         int[] pages = {Screen.CAR_START, Screen.CAR_STATS, Screen.CAR_ENGINE,
                        Screen.CAR_SPORT, Screen.CAR_DPF};
         String[] names = {"start", "highway", "engine", "sport", "air"};
@@ -29,7 +31,17 @@ public final class Render {
         };
         Screen screen = Screen.load();
         for (int i = 0; i < pages.length; i++) {
-            parse.invoke(null, "CMD1 sid=10 full=1 n=" + (i + 1) + " " + frames[i], "demo");
+            // Feed the real one-minute calculation with synthetic sample ages.
+            long sid = 10+i;
+            if (pages[i] == Screen.CAR_ENGINE) {
+                long now = System.currentTimeMillis();
+                for (int j=0;j<30;j++) {
+                    String data = (j%5==0) ? "gbx="+(71+j/6) : "rpm=2100";
+                    parseAt.invoke(null, "CMD1 sid="+sid+" n="+(j+1)+" "+data,
+                                   "demo", now-60000L+2000L*j);
+                }
+            }
+            parse.invoke(null, "CMD1 sid="+sid+" full=1 n=31 "+frames[i], "demo");
             Trip.parse("TRIP1 id=10 dist=50000 fuel=5100");
             screen.picture(Screen.ENGINE, pages[i], true);
             Sim.grab();

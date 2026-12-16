@@ -17,7 +17,7 @@ The reference setup uses the colour instrument cluster’s NAV window. Check the
 
 ## What has been verified
 
-- **On the bench** · C++ protocol tests, the portal UI, J9 bytecode checks and nine Java simulator suites. The gallery shows the application frame without the car’s own overlays.
+- **On the bench** · C++ protocol tests, the portal UI, J9 bytecode checks and ten Java simulator suites. The gallery shows the application frame without the car’s own overlays.
 - **In a vehicle** · ECU telemetry through the ESP32-C3, all five polling profiles, steering wheel page changes and the raised footer. The 1.5.3 badge was visible on a reference cluster. The 1.5.4 SPORT layout and 1.3.8 lambda cadence still require vehicle testing.
 - **Outside this release** · Factory firmware, boot changes, an SD installer and CarPlay integration patches. Compiling the JAR does not add these components.
 
