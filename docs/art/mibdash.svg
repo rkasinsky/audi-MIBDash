@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="288" viewBox="0 0 1200 288" role="img" aria-labelledby="title desc">
+  <title id="title">MIBDash · CREC</title>
+  <desc id="desc">A red and white tachometer on a dark instrument panel.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".15">
+      <stop stop-color="#0b0d11"/><stop offset=".55" stop-color="#12161e"/><stop offset="1" stop-color="#040509"/>
+    </linearGradient>
+    <radialGradient id="face">
+      <stop stop-color="#1a202c"/><stop offset="1" stop-color="#090b10"/>
+    </radialGradient>
+    <linearGradient id="needle" x2="1" y2="0">
+      <stop stop-color="#6a0e23"/><stop offset="1" stop-color="#ff243a"/>
+    </linearGradient>
+    <clipPath id="mask"><rect width="1200" height="288" rx="18"/></clipPath>
+  </defs>
+  <g clip-path="url(#mask)" font-family="Arial, Helvetica, sans-serif">
+    <rect width="1200" height="288" fill="url(#bg)"/>
+    <g stroke="#363c48" opacity=".35" transform="skewX(-28)">
+      <path d="M780 0v288"/>
+      <path d="M796 0v288"/>
+      <path d="M812 0v288"/>
+      <path d="M828 0v288"/>
+      <path d="M844 0v288"/>
+      <path d="M860 0v288"/>
+      <path d="M876 0v288"/>
+      <path d="M892 0v288"/>
+      <path d="M908 0v288"/>
+      <path d="M924 0v288"/>
+      <path d="M940 0v288"/>
+      <path d="M956 0v288"/>
+      <path d="M972 0v288"/>
+      <path d="M988 0v288"/>
+      <path d="M1004 0v288"/>
+      <path d="M1020 0v288"/>
+      <path d="M1036 0v288"/>
+      <path d="M1052 0v288"/>
+      <path d="M1068 0v288"/>
+      <path d="M1084 0v288"/>
+      <path d="M1100 0v288"/>
+      <path d="M1116 0v288"/>
+      <path d="M1132 0v288"/>
+      <path d="M1148 0v288"/>
+      <path d="M1164 0v288"/>
+      <path d="M1180 0v288"/>
+      <path d="M1196 0v288"/>
+      <path d="M1212 0v288"/>
+      <path d="M1228 0v288"/>
+      <path d="M1244 0v288"/>
+      <path d="M1260 0v288"/>
+      <path d="M1276 0v288"/>
+      <path d="M1292 0v288"/>
+      <path d="M1308 0v288"/>
+      <path d="M1324 0v288"/>
+      <path d="M1340 0v288"/>
+      <path d="M1356 0v288"/>
+      <path d="M1372 0v288"/>
+      <path d="M1388 0v288"/>
+      <path d="M1404 0v288"/>
+    </g>
+    <g transform="translate(954 237)">
+      <circle r="230" stroke="#3f4756" fill="#0c0e14" stroke-width="2"/>
+      <circle r="219" fill="url(#face)" stroke="#202631" stroke-width="9"/>
+      <circle r="132" fill="none" stroke="#252935"/>
+      <path d="M-165 96 A191 191 0 1 1 165 96" fill="none" stroke="#1e2530" stroke-width="9"/>
+      <path transform="rotate(-210)" d="M179 0H205" stroke="#f8fafc" stroke-width="5"/>
+      <path transform="rotate(-204)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-198)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-192)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-186)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-180)" d="M179 0H205" stroke="#f8fafc" stroke-width="5"/>
+      <text x="-158.0" y="10.0" fill="#f8fafc" text-anchor="middle" font-size="29" font-weight="bold">1</text>
+      <path transform="rotate(-174)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-168)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-162)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-156)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-150)" d="M179 0H205" stroke="#f8fafc" stroke-width="5"/>
+      <text x="-136.8" y="-69.0" fill="#f8fafc" text-anchor="middle" font-size="29" font-weight="bold">2</text>
+      <path transform="rotate(-144)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-138)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-132)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-126)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-120)" d="M179 0H205" stroke="#f8fafc" stroke-width="5"/>
+      <text x="-79.0" y="-126.8" fill="#f8fafc" text-anchor="middle" font-size="29" font-weight="bold">3</text>
+      <path transform="rotate(-114)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-108)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-102)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-96)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-90)" d="M179 0H205" stroke="#f8fafc" stroke-width="5"/>
+      <text x="0.0" y="-148.0" fill="#f8fafc" text-anchor="middle" font-size="29" font-weight="bold">4</text>
+      <path transform="rotate(-84)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-78)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-72)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-66)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-60)" d="M179 0H205" stroke="#f8fafc" stroke-width="5"/>
+      <text x="79.0" y="-126.8" fill="#f8fafc" text-anchor="middle" font-size="29" font-weight="bold">5</text>
+      <path transform="rotate(-54)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-48)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-42)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-36)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-30)" d="M179 0H205" stroke="#f8fafc" stroke-width="5"/>
+      <text x="136.8" y="-69.0" fill="#f8fafc" text-anchor="middle" font-size="29" font-weight="bold">6</text>
+      <path transform="rotate(-24)" d="M193 0H205" stroke="#89919e" stroke-width="2"/>
+      <path transform="rotate(-18)" d="M193 0H205" stroke="#ff3447" stroke-width="2"/>
+      <path transform="rotate(-12)" d="M193 0H205" stroke="#ff3447" stroke-width="2"/>
+      <path transform="rotate(-6)" d="M193 0H205" stroke="#ff3447" stroke-width="2"/>
+      <path transform="rotate(0)" d="M179 0H205" stroke="#ff3447" stroke-width="5"/>
+      <text x="158.0" y="10.0" fill="#ff3447" text-anchor="middle" font-size="29" font-weight="bold">7</text>
+      <path transform="rotate(6)" d="M193 0H205" stroke="#ff3447" stroke-width="2"/>
+      <path transform="rotate(12)" d="M193 0H205" stroke="#ff3447" stroke-width="2"/>
+      <path transform="rotate(18)" d="M193 0H205" stroke="#ff3447" stroke-width="2"/>
+      <path transform="rotate(24)" d="M193 0H205" stroke="#ff3447" stroke-width="2"/>
+      <path transform="rotate(30)" d="M179 0H205" stroke="#ff3447" stroke-width="5"/>
+      <text x="0" y="-77" font-size="15" text-anchor="middle" letter-spacing="2" fill="#b1bacb">RPM × 1000</text>
+      <g transform="rotate(-46)">
+        <path d="M-33 -7L206 -1.5 206 1.5 -33 7Z" fill="url(#needle)"/>
+        <path d="M20 -4L206 -1.5 206 .6Z" fill="#ff7d83"/>
+      </g>
+      <circle r="32" fill="#090b10" stroke="#424b5b" stroke-width="2"/>
+      <circle r="24" fill="#171d26"/>
+    </g>
+    <g transform="translate(58 0)">
+      <path d="M0 59H40L50 39H10ZM48 59H60L70 39H58Z" fill="#fa2c43"/>
+      <text x="87" y="56" font-size="19" letter-spacing="4" fill="#ced6e4" font-weight="bold">INSTRUMENT CLUSTER</text>
+      <text x="-5" y="169" font-size="112" font-weight="bold" letter-spacing="-5" fill="#fafbfc">MIBDash</text>
+      <text x="488" y="166" font-size="39" fill="#ff4051" letter-spacing="3" font-weight="bold">CREC</text>
+      <path d="M0 203H618" stroke="#3d4551"/>
+      <path d="M0 203H70" stroke="#ff3044" stroke-width="3"/>
+      <text x="0" y="248" font-size="23" letter-spacing="2" fill="#c8d1df">MIB2 HIGH  ·  ESP32-C3  ·  OBD-II</text>
+    </g>
+  </g>
+</svg>

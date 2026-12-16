@@ -1,0 +1,30 @@
+[Overview](README.md) · [Build guide](docs/build.md) · [Roadmap](ROADMAP.md)
+
+# Changelog
+
+The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is versioned independently.
+
+## v1.5.3 · First public source release
+
+| Component | Version | Contents |
+| --- | --- | --- |
+| MIBDash | 1.5.3 | [Patch](patches/crec-allroad.patch) against [ae48d86](https://github.com/L0r3kp/MIBDash/tree/ae48d86153704f53910bdff5484cee1267a16699) |
+| ESP32-C3 | 1.3.7 | [Source and build scripts](firmware/audi_crec_esp32c3/) |
+
+### Cluster
+
+- START shows warm-up progress. HIGHWAY compares current and average consumption. SPORT, ENGINE and STAGE 2 / AIR expose the remaining live signals.
+- The active page controls the bridge’s polling priority. Missing page hints expire automatically.
+- The black theme places the tab labels above the cluster’s own NAV box. Version 1.5.3 uses an `allroad` label and a compact accent beside the selected page.
+
+### Bridge
+
+- BLE connection to vLinker MC+, grouped engine queries and fallback to individual requests.
+- Per-signal ageing and explicit invalidation. Trip fuel totals require sufficient measurement coverage.
+- Local Wi-Fi setup portal with BLE status and a live RPM check.
+
+### Verification and limits
+
+The [build guide](docs/build.md) covers host checks and simulator tests. The [compatibility matrix](docs/compatibility.md) separates bench results from vehicle observations. SPORT targets three samples per second, with lower rates possible during secondary controller reads.
+
+The source archive contains no installable SD image, private configuration or vehicle logs. Read the [component licenses](LICENSE.md) before redistribution.

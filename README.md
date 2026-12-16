@@ -1,38 +1,42 @@
 <div align="center">
 
-# Audi MIBDash · CREC
+<img src="docs/art/mibdash.svg" width="100%" alt="Audi MIBDash · CREC — MIB2 High, ESP32-C3 and OBD-II">
 
-**Live engine and trip data on the factory Audi A6 / A7 C7.5 instrument cluster**
+**Live telemetry on the factory Audi A6 / A7 C7.5 cluster**
 
-MIB2 High &nbsp; · &nbsp; ESP32-C3 &nbsp; · &nbsp; vLinker MC+
+<a href="CHANGELOG.md"><img src="docs/art/mmi.svg" alt="MMI patch 1.5.3"></a> <a href="firmware/audi_crec_esp32c3/"><img src="docs/art/esp.svg" alt="ESP32 firmware 1.3.7"></a> <a href="LICENSE.md"><img src="docs/art/terms.svg" alt="Separate component licenses"></a>
 
-[Русский](docs/README.md) &nbsp; / &nbsp; [Build guide](docs/build.md) &nbsp; / &nbsp; [Telemetry](docs/protocol.md) &nbsp; / &nbsp; [Contributing](CONTRIBUTING.md)
+[Русский](docs/README.md) · [Build](docs/build.md) · [Compatibility](docs/compatibility.md) · [Roadmap](ROADMAP.md)
 
-<img src="docs/screens/sport.png" alt="Sport view with engine oil, boost and RPM dials" width="48%"> <img src="docs/screens/highway.png" alt="Highway view comparing current fuel consumption to the trip average" width="48%">
-
-<sub>Actual MIBDash simulator frames with synthetic readings. The factory NAV overlay is drawn separately by the car.</sub>
+<img src="docs/screens/tour.gif" width="480" alt="MIBDash simulator · SPORT → ENGINE → STAGE 2 / AIR → HIGHWAY">
 
 </div>
 
+The animation uses the MIBDash simulator. Its motion follows rescaled, smoothed driving patterns. Values, timing and trip totals are illustrative. [View still frames](#on-the-cluster).
+
 This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 TFSI CREC. It puts five views in the cluster’s **NAV** tab. The steering wheel roller changes pages. Once configured, the ESP32-C3 handles the diagnostic connection without a phone.
 
-**Source release** · MIBDash patch 1.5.3 and ESP32-C3 firmware 1.3.7. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
+[**Source release**](CHANGELOG.md) · MIBDash patch 1.5.3 and ESP32-C3 firmware 1.3.7. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
+
+[Hardware matrix](docs/compatibility.md) · [Wire format](docs/protocol.md) · [Contributing](CONTRIBUTING.md)
 
 ## On the cluster
 
 | View | What you see |
 | --- | --- |
-| **START** | Warm-up progress for the engine, transmission and sport differential |
-| **HIGHWAY** | Current consumption, trip average and a moving gauge. At low speed it switches to litres per hour. |
-| **SPORT** | Oil temperature, boost and RPM, with coolant, intake temperature and rail pressure below |
-| **ENGINE** | Engine oil, coolant, S tronic temperature, both intake banks and supply voltage |
-| **STAGE 2 / AIR** | Sport differential, ignition correction, air reservoir pressure and compressor temperature |
+| [**START**](docs/screens/start.png) | Warm-up progress for the engine, transmission and sport differential |
+| [**HIGHWAY**](docs/screens/highway.png) | Current consumption, trip average and a moving gauge. At low speed it switches to litres per hour. |
+| [**SPORT**](docs/screens/sport.png) | Oil temperature, boost and RPM, with coolant, intake temperature and rail pressure below |
+| [**ENGINE**](docs/screens/engine.png) | Engine oil, coolant, S tronic temperature, both intake banks and supply voltage |
+| [**STAGE 2 / AIR**](docs/screens/air.png) | Sport differential, ignition correction, air reservoir pressure and compressor temperature |
 
 <details>
-<summary><b>See START, ENGINE and STAGE 2 / AIR</b></summary>
+<summary><b>All five screens · static simulator gallery</b></summary>
 
 <p align="center">
 <img src="docs/screens/start.png" alt="START warm-up indicators" width="480"><br>
+<img src="docs/screens/highway.png" alt="HIGHWAY consumption and temperatures" width="480"><br>
+<img src="docs/screens/sport.png" alt="SPORT oil, boost and RPM gauges" width="480"><br>
 <img src="docs/screens/engine.png" alt="ENGINE thermal overview" width="480"><br>
 <img src="docs/screens/air.png" alt="STAGE 2 and air suspension details" width="480">
 </p>
@@ -74,7 +78,7 @@ Run the desktop checks from a fresh checkout with Bash, a C++17 compiler, Node.j
 
 ## Compatibility and limits
 
-- The reference hardware is a CREC engine, a colour cluster with the NAV map view, a Harman MIB2 High head unit, a vLinker MC+ and a 4 MB ESP32-C3 Super Mini. Support varies by ECU and software version.
+- Check the [hardware matrix](docs/compatibility.md) before buying parts. Available signals depend on the ECU and equipment.
 - Three fast samples per second in SPORT is a scheduling target. Bluetooth latency and time spent reading other control units can reduce the actual rate.
 - [Direct Bluetooth from the MMI](docs/bluetooth.md) remains unverified. The working data path uses the ESP32-C3.
 - The dashboard is supplementary. The warm-up and warning logic is project-specific. Follow the vehicle’s own warnings and verify readings independently. Configure and test while parked.

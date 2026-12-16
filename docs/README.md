@@ -1,15 +1,22 @@
-[English](../README.md) · [Сборка](build.md) · [Протокол](protocol.md) · [Bluetooth](bluetooth.md)
+<div align="center">
 
-# Audi MIBDash для 3.0 TFSI CREC
+<img src="art/mibdash.svg" width="100%" alt="Audi MIBDash · CREC — MIB2 High, ESP32-C3 and OBD-II">
+
+**Телеметрия на штатной приборке Audi A6 / A7 C7.5**
+
+<a href="../CHANGELOG.md"><img src="art/mmi.svg" alt="MMI patch 1.5.3"></a> <a href="../firmware/audi_crec_esp32c3/"><img src="art/esp.svg" alt="ESP32 firmware 1.3.7"></a> <a href="../LICENSE.md"><img src="art/terms.svg" alt="Separate component licenses"></a>
+
+[English](../README.md) · [Сборка](build.md) · [Совместимость](compatibility.md) · [Протокол](protocol.md)
+
+<img src="screens/tour.gif" width="480" alt="MIBDash simulator · SPORT → ENGINE → STAGE 2 / AIR → HIGHWAY">
+
+</div>
+
+Демо записано в симуляторе. Динамика оборотов, наддува и расхода основана на сглаженных и масштабированных кривых из поездок. Все числа и интервалы иллюстративны. Штатную рамку NAV рисует сама приборка.
 
 Телеметрия двигателя, трансмиссии и пневмоподвески на штатной цветной приборке Audi A6 / A7 C7.5. Экраны открываются во вкладке NAV и переключаются левым роликом руля. После настройки телефон для сбора данных не нужен.
 
-<p align="center">
-<img src="screens/sport.png" width="48%" alt="SPORT с показаниями масла, наддува и оборотов">
-<img src="screens/highway.png" width="48%" alt="HIGHWAY с расходом и температурами">
-</p>
-
-Кадры получены в симуляторе на синтетических данных. Рамку с названием улицы рисует сама приборка. Пока открыт MIBDash, приложение передаёт в это поле надпись `allroad`.
+[История версий](../CHANGELOG.md) · [Планы](../ROADMAP.md) · [Bluetooth](bluetooth.md)
 
 ## Экраны
 
