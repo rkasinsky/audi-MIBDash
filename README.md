@@ -27,7 +27,7 @@ This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 
 | [**START**](docs/screens/start.png) | Warm-up progress for the engine, transmission and sport differential |
 | [**HIGHWAY**](docs/screens/highway.png) | Current and average consumption, air reservoir pressure, compressor temperature, voltage and four temperatures |
 | [**SPORT**](docs/screens/sport.png) | Worst ignition correction, boost and measured lambda above four temperatures |
-| [**TEMPS**](docs/screens/engine.png) | Engine oil, coolant, S tronic, both intake banks, sport differential and air compressor temperatures |
+| [**TEMPS**](docs/screens/engine.png) | Engine oil and coolant beside S tronic fluid (ATF) and controller (TCU) temperatures, with intake banks and sport differential below |
 | [**STAGE 2**](docs/screens/air.png) | Fuel rail pressure, ignition retard for each cylinder, S tronic temperature, fuel rate and voltage |
 
 <details>

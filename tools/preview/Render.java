@@ -8,7 +8,7 @@ import javax.swing.JPanel;
 /** Render the actual simulator framebuffer using only deterministic demo data. */
 public final class Render {
     private static final String DRIVE =
-        "spd=102 rpm=2220 bstc=-22 fuel=88 oil=94 cool=90 gbx=76 iat=30 iat2=32" +
+        "spd=102 rpm=2220 bstc=-22 fuel=88 oil=94 cool=90 gbx=76 tcu=72 iat=30 iat2=32" +
         " diff=45 rail=84 volt=1410 knk=0 airp=121 airt=36";
 
     public static void main(String[] args) throws Exception {
