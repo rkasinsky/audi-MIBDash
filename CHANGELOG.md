@@ -14,13 +14,17 @@ The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is v
 - The live RPM gauge is removed from the five telemetry pages. RPM-based status and alerts remain active.
 - An early gearbox warning colours the value. Red thermal alerts identify the responsible signal when possible. As S tronic warms up, the display is white through 49 °C, blue from 50 to 99 °C, amber from 100 to 106 °C and red from 107 °C. On cooling, red clears at 103 °C and amber at 96 °C.
 - The ESP requests measured lambda only on SPORT. Previous firmware leaves this field blank.
+- HIGHWAY now distinguishes full trip averages from estimates based on paired samples. The receiver rejects incomplete or decreasing counters and negative sample ages.
+- The bridge validates the intake presence bits in both query modes, handles a leading UDS read-pending reply and checks the ATF payload length.
+- SPORT accounts for sample age before a controller switch. Recovery covers repeated transport errors, missing primary readings and listener changes.
+- The simulator covers missing data, partial fuel coverage and engine-off voltage. The new pair still needs an in-car check.
 
 ## v1.5.3 · First public source release
 
 | Component | Version | Contents |
 | --- | --- | --- |
-| MIBDash | 1.5.3 | [Patch](patches/crec-allroad.patch) against [ae48d86](https://github.com/L0r3kp/MIBDash/tree/ae48d86153704f53910bdff5484cee1267a16699) |
-| ESP32-C3 | 1.3.7 | [Source and build scripts](firmware/audi_crec_esp32c3/) |
+| MIBDash | 1.5.3 | [Patch](https://github.com/rkasinsky/audi-MIBDash/blob/v1.5.3/patches/crec-allroad.patch) against [ae48d86](https://github.com/L0r3kp/MIBDash/tree/ae48d86153704f53910bdff5484cee1267a16699) |
+| ESP32-C3 | 1.3.7 | [Source and build scripts](https://github.com/rkasinsky/audi-MIBDash/tree/v1.5.3/firmware/audi_crec_esp32c3) |
 
 ### Cluster
 

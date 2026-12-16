@@ -39,8 +39,8 @@ PAGE 10 2
 ```
 
 - **CMD1** carries live values. The source, session and sequence identify the stream. A full frame can repeat valid samples. The suffix `@850` means a sample is already 850 ms old. A dash invalidates a value. Zero is a measurement.
-- **TRIP1** carries totals. Distance is in metres, time in seconds and fuel in millilitres. Fuel is omitted until the measured intervals cover at least 85% of trip time and, from 50 m onward, 85% of distance.
-- **PORT** tells the bridge which listener is active.
+- **TRIP1** carries totals. Distance is in metres, time in seconds and fuel in millilitres. A full trip carries `fuel`. Partial estimates use the paired fields below.
+- **PORT** confirms the listener on the configured host. The port must match the sender and be in the three-port range. After 65 seconds without confirmation the bridge resumes discovery.
 - **PAGE** requests a polling profile for the active session. The MMI refreshes a visible page about once per second. Without renewal the request expires after 3.5 seconds.
 
 ## Polling intervals
@@ -58,7 +58,7 @@ Values are target periods in milliseconds. The fast request groups RPM, manifold
 
 The engine returns all six timing corrections in one grouped read. The bridge publishes the same sample as both `knk` (worst signed correction) and `k1` through `k6` in cylinder order. An older bridge may send only `knk`. Missing individual readings must remain unavailable. Reservoir pressure and compressor temperature share a visit to the suspension controller. HIGHWAY displays both under the consumption scale. On TEMPS, the optional controller temperature (DID `2104`, one byte minus 40) is polled only after a successful fluid read (DID `1021`) with enough time left to restore the ECU header. A failed query invalidates the TCU value and backs off for 30 seconds. Check the module identification and scaling on the target controller. The ATF colour thresholds do not apply to the electronics.
 
-SPORT also requests Mode 01 PID 34 separately when the primary data and due secondary work allow it. The nominal interval is 1 s with 5 s retry delay after a failure. Single-query fallback omits this optional channel. Never infer mixture safety from a single sensor or a stale sample. The dial spans 0.50 to 1.50 with 1.00 at the centre. The number can still display 2.00 during overrun.
+SPORT schedules Mode 01 PID 34 separately. Before visiting a secondary ECU it checks the ages of motion, ignition and lambda samples. After two seconds of waiting, a secondary visit can proceed with a recent motion sample alone. The nominal interval is 1 s with 5 s retry delay after a failure. Single-query fallback omits this optional channel. Never infer mixture safety from a single sensor or a stale sample. The dial spans 0.50 to 1.50 with 1.00 at the centre. The number can still display 2.00 during overrun.
 
 Two consecutive failures of a grouped request trigger a 15-second fallback to individual queries. Count unique sample times when measuring performance. Packet count and display animation rate can both exceed the sensor update rate.
 
@@ -74,6 +74,24 @@ START and TEMPS use the same weighted sum. Each contribution is scaled linearly 
 | Sport differential | 35 °C | 15% |
 
 A missing reading contributes zero without redistributing its weight. If all four are missing there is no percentage. A global warning or critical alert takes priority. A grey percentage with the engine off or RPM unavailable does not indicate readiness. Amber ATF is a local temperature indication, so it can coexist with 100% warm-up. The percentage only describes warm-up progress.
+
+## Trip coverage
+
+The ESP integrates speed and fuel rate between consecutive paired measurements using the trapezoidal rule. A gap over five seconds breaks the pair. A BLE reconnect breaks the interval but preserves accumulated totals. Powering the bridge back on starts a new trip. A new NVS installation gets a fresh source identifier independent of the MAC address.
+
+| Report | HIGHWAY |
+| --- | --- |
+| `dist=2000 time=120 fuel=200` | TRIP AVG uses all 2,000 m and 200 ml |
+| `dist=2000 time=120 pdist=1717 pml=172` | AVG EST. uses the measured 1,717 m and 172 ml. The distance at the top stays at 2.0 km |
+| `dist=2000 time=120` | Distance only |
+
+Both examples with fuel round to 10.0 l/100 km. A partial estimate requires at least 85% coverage by time and, from 50 m, by distance. Partial zero fuel is withheld. A measured zero over a complete trip remains valid. The cluster requires at least 500 measured metres for either average. A legacy receiver ignores the partial fields. After eight seconds without a report, or when the live CMD1 owner disappears, totals are hidden until fresh data arrives.
+
+Current consumption updates at most twice per second. It switches to l/h below 5 km/h and returns to l/100 km at 6 km/h. A fresh display starts in distance mode at 5 km/h. Missing readings clear immediately.
+
+## Link recovery
+
+Six consecutive transport errors trigger a BLE reconnect. The bridge also restarts the session after 15 seconds without a valid primary motion reading. An unsupported optional PID alone does not trigger a restart. The opt-in USB `TRACE` command records query timings and trip coverage for two minutes. Keep traces private.
 
 ## TEMPS calculations on the MMI
 

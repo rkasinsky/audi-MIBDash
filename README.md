@@ -16,7 +16,7 @@ Simulator frame with synthetic readings. [Previous 1.5.3 animation](docs/screens
 
 This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 TFSI CREC. It puts five views in the cluster’s **NAV** tab. The steering wheel roller changes pages. Once configured, the ESP32-C3 handles the diagnostic connection without a phone.
 
-[**Local candidate**](CHANGELOG.md) · MIBDash patch 1.5.4 and ESP32-C3 firmware 1.3.8. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
+[**Unreleased on main**](CHANGELOG.md) · MIBDash patch 1.5.4 and ESP32-C3 firmware 1.3.8. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
 
 [Hardware matrix](docs/compatibility.md) · [Wire format](docs/protocol.md) · [Contributing](CONTRIBUTING.md)
 
@@ -60,6 +60,10 @@ flowchart LR
 ```
 
 The bridge groups engine readings into two requests. The current page determines how often each group runs. SPORT also requests measured lambda. RPM stays available internally for engine state and alerts. START checks the transmission and differential more often. Without a page hint the bridge returns to a slower background schedule.
+
+### Reading the trip display
+
+HIGHWAY shows total measured distance at the top right. **TRIP AVG** uses the whole measured trip. **AVG EST.** uses only intervals with both speed and fuel measurements. Dashes indicate insufficient data. A BLE reconnect keeps the counters, while a power cycle starts a new trip. See [coverage and timing](docs/protocol.md#trip-coverage).
 
 ## Try the code
 
