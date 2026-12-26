@@ -6,7 +6,7 @@
 
 <a href="../CHANGELOG.md"><img src="art/mmi.svg" alt="MMI patch 1.6.2"></a> <a href="../firmware/audi_crec_esp32c3/"><img src="art/esp.svg" alt="ESP32 firmware 1.3.20"></a> <a href="../LICENSE.md"><img src="art/terms.svg" alt="Separate component licenses"></a>
 
-[English](../README.md) · [Сборка из исходников](build.ru.md) · [Совместимость](compatibility.md) · [Протокол](protocol.md) · [Другие проекты](related-projects.md)
+[English](../README.md) · [Установка](install.ru.md) · [Сборка из исходников](build.ru.md) · [Совместимость](compatibility.md) · [Протокол](protocol.md) · [Другие проекты](related-projects.md)
 
 <img src="screens/sport.png" width="480" alt="SPORT · коррекция зажигания, наддув и лямбда">
 
@@ -20,9 +20,9 @@
 
 ## Где взять приложение для MMI
 
-**[Сборка MIBDash 1.6.2 и ESP32-C3 1.3.20 с нуля](build.ru.md)**
+**[Первая установка, обновление и откат](install.ru.md)** · [Сборка MIBDash 1.6.2 и ESP32-C3 1.3.20](build.ru.md)
 
-Прошивка ESP устанавливает только мост. Меню на MMI появляется после отдельной установки приложения на головное устройство. [Патч CREC](../patches/crec-allroad.patch) применяется автоматически при запуске `./tools/build-mmi.sh`. Готовый файл — `upstream/MIBDash/mmi/build/ClusterMapProbe.jar`. Дальнейшая установка зависит от версии ПО MMI. Готовой карты SD и заводской прошивки Audi в репозитории нет.
+ESP передаёт телеметрию. Для экранов в NAV отдельно установи приложение на совместимую MMI. [Патч CREC](../patches/crec-allroad.patch) применяется автоматически при запуске `./tools/build-mmi.sh`. Готовый файл — `upstream/MIBDash/mmi/build/ClusterMapProbe.jar`. Дальнейшая установка зависит от версии ПО MMI. Готовой карты SD и заводской прошивки Audi в репозитории нет.
 
 ## Экраны
 

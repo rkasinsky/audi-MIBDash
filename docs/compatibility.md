@@ -1,4 +1,4 @@
-[Overview](../README.md) · [Build](build.md) · [Telemetry](protocol.md)
+[Overview](../README.md) · [Installation](../INSTALL.md) · [Build](build.md) · [Telemetry](protocol.md)
 
 # Compatibility
 
@@ -25,6 +25,7 @@ The reference setup uses the colour instrument cluster’s NAV window. Check the
 
 | Symptom | First check |
 | --- | --- |
+| The ESP connects but NAV has no MIBDash menu | [Verify the MMI application](../INSTALL.md#start-here) separately. |
 | The portal opens, but RPM shows a dash | Check BLE status and whether another client is holding the adapter. |
 | The bridge has BLE and no Wi-Fi | Verify the 2.4 GHz hotspot settings using the setup portal. |
 | The screen shows NO LINK | Inspect the bridge status for MMI port confirmation and check the local UDP path. |

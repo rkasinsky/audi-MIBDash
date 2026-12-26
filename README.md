@@ -6,7 +6,7 @@
 
 <a href="CHANGELOG.md"><img src="docs/art/mmi.svg" alt="MMI patch 1.6.2"></a> <a href="firmware/audi_crec_esp32c3/"><img src="docs/art/esp.svg" alt="ESP32 firmware 1.3.20"></a> <a href="LICENSE.md"><img src="docs/art/terms.svg" alt="Separate component licenses"></a>
 
-[Русский](docs/README.md) · [Build from source](docs/build.md) · [Compatibility](docs/compatibility.md) · [Roadmap](ROADMAP.md)
+[Русский](docs/README.md) · [Installation](INSTALL.md) · [Build from source](docs/build.md) · [Compatibility](docs/compatibility.md) · [Roadmap](ROADMAP.md)
 
 <img src="docs/screens/sport.png" width="480" alt="SPORT · ignition correction, boost and measured lambda">
 
@@ -20,9 +20,9 @@ This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 
 
 ### Where is the MMI application?
 
-[**Build both components**](docs/build.md) · [**Собрать MMI и ESP32-C3**](docs/build.ru.md)
+[**First install, update and rollback**](INSTALL.md) · [**Установка и откат**](docs/install.ru.md)
 
-Flashing the ESP installs only the bridge. The head unit also needs MIBDash. In a clean checkout, `./tools/build-mmi.sh` fetches the pinned upstream source and applies the [CREC patch](patches/crec-allroad.patch). The resulting `upstream/MIBDash/mmi/build/ClusterMapProbe.jar` needs a compatible installation method for the exact MMI software train. Read [what the JAR includes](docs/build.md#installation-boundary) first.
+Flashing the ESP installs only the bridge. The head unit also needs MIBDash. In a clean checkout, `./tools/build-mmi.sh` fetches the pinned upstream source and applies the [CREC patch](patches/crec-allroad.patch). The resulting `upstream/MIBDash/mmi/build/ClusterMapProbe.jar` needs a compatible installation method for the exact MMI software train. See [what the JAR includes](docs/build.md#installation-boundary) and [which installation path applies](INSTALL.md#start-here).
 
 [Hardware matrix](docs/compatibility.md) · [Wire format](docs/protocol.md) · [Contributing](CONTRIBUTING.md)
 

@@ -1,4 +1,4 @@
-[Overview](../README.md) · [Protocol](protocol.md) · [Сборка на русском](build.ru.md)
+[Overview](../README.md) · [Installation](../INSTALL.md) · [Protocol](protocol.md) · [Сборка на русском](build.ru.md)
 
 # Build and test
 
@@ -47,6 +47,8 @@ jar tf upstream/MIBDash/mmi/build/ClusterMapProbe.jar | grep 'local/mibdash/Scre
 If you update the patch, use a fresh checkout. Pulling this repository leaves an existing nested MIBDash checkout unchanged.
 
 ### Installation boundary
+
+Use the [installation guide](../INSTALL.md) to identify the correct package, check the result and plan a rollback.
 
 Copying the JAR onto an SD card will not install MIBDash. The JAR contains the application. Installation also requires compatible display assets, a deployment method and a rollback plan specific to the head unit. The [pinned upstream project](https://github.com/L0r3kp/MIBDash/tree/ae48d86153704f53910bdff5484cee1267a16699) lists **MHI2_ER_AU57x_K3663_1 only** for its own installer. Match the exact software train before considering any package. An MMI application version alone cannot establish compatibility. See the [upstream manual](https://github.com/L0r3kp/MIBDash/blob/ae48d86153704f53910bdff5484cee1267a16699/INSTRUKCJA.md) and [asset requirements](https://github.com/L0r3kp/MIBDash/blob/ae48d86153704f53910bdff5484cee1267a16699/THIRD_PARTY.md). No factory image, SD installer, boot changes or CarPlay modification are distributed here.
 
