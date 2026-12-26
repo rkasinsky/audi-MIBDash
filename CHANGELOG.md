@@ -4,7 +4,17 @@
 
 The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is versioned independently.
 
-## Unreleased · MIBDash 1.6.2 / ESP32-C3 1.3.20
+## Unreleased · MIBDash 1.6.3 / ESP32-C3 1.3.20
+
+Selected fixes from [upstream MIBDash 1.0.1](https://github.com/L0r3kp/MIBDash/releases/tag/MIBDash-1.0.1) are backported to the pinned CREC base.
+
+- Discount earlier unconfirmed starts after a gap longer than three minutes when both clock readings are credible. A backwards clock, uptime or missing history cannot establish a long stop.
+- Recognise one orderly shutdown before the ten-second confirmation when the menu has run successfully and no failure markers are present. A second short stop before confirmation retains the guard. This does not re-enable a paused integration.
+- Avoid wrapping the navigation service repeatedly when another application already wraps the MIBDash filter. Keep the allroad badge and restore street and turn information on exit.
+- Show connection hints on START after 20 seconds and two minutes without an initial connection. Once connected, link loss still shows NO LINK.
+- Reject class literals unsupported by the head unit's J9 runtime during the build. Trip boundaries, ESP polling and page order are unchanged.
+
+### Earlier 1.6.2 / 1.3.20 changes
 
 - SPORT and STAGE 2 can show the supercharger clutch state. A rejected extended request falls back to the standard motion group. The combined request still needs an in-car check.
 - The cluster can identify an air spring with persistently low reported pressure. This project advisory uses existing pressure samples. It does not read fault codes. [Thresholds and limitations](docs/protocol.md#air-spring-advisory)

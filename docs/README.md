@@ -8,7 +8,7 @@
 
 **Телеметрия на штатной приборке Audi A6 / A7 C7.5**
 
-<a href="../CHANGELOG.md"><img src="art/mmi.svg" alt="MMI patch 1.6.2"></a> <a href="../firmware/audi_crec_esp32c3/"><img src="art/esp.svg" alt="ESP32 firmware 1.3.20"></a> <a href="../LICENSE.md"><img src="art/terms.svg" alt="Separate component licenses"></a>
+<a href="../CHANGELOG.md"><img src="art/mmi.svg" alt="MMI patch 1.6.3"></a> <a href="../firmware/audi_crec_esp32c3/"><img src="art/esp.svg" alt="ESP32 firmware 1.3.20"></a> <a href="../LICENSE.md"><img src="art/terms.svg" alt="Separate component licenses"></a>
 
 [English](../README.md) · [Установка](install.ru.md) · [Сборка из исходников](build.ru.md) · [Совместимость](compatibility.md) · [Протокол](protocol.md) · [Другие проекты](related-projects.md)
 
@@ -22,7 +22,7 @@
 
 ## Где взять приложение для MMI
 
-**[Первая установка, обновление и откат](install.ru.md)** · [Сборка MIBDash 1.6.2 и ESP32-C3 1.3.20](build.ru.md)
+**[Первая установка, обновление и откат](install.ru.md)** · [Сборка MIBDash 1.6.3 и ESP32-C3 1.3.20](build.ru.md)
 
 ESP передаёт телеметрию. Для экранов в NAV отдельно установи приложение на совместимую MMI. [Патч CREC](../patches/crec-allroad.patch) применяется автоматически при запуске `./tools/build-mmi.sh`. Готовый файл — `upstream/MIBDash/mmi/build/ClusterMapProbe.jar`. Дальнейшая установка зависит от версии ПО MMI. Готовой карты SD и заводской прошивки Audi в репозитории нет.
 

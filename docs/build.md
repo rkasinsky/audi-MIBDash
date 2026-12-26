@@ -16,7 +16,7 @@ java -version
 javac -version
 ```
 
-Save the commit ID with your build. The new pressure messages require MIBDash 1.6.2 and ESP 1.3.20. The clutch field is also understood by MIBDash 1.6.1.
+Save the commit ID with your build. Corner pressure messages require MIBDash 1.6.2 or newer with ESP 1.3.20. The clutch field is also understood by MIBDash 1.6.1.
 
 ## Desktop checks
 
@@ -45,6 +45,8 @@ jar tf upstream/MIBDash/mmi/build/ClusterMapProbe.jar | grep 'local/mibdash/Scre
 ```
 
 If you update the patch, use a fresh checkout. Pulling this repository leaves an existing nested MIBDash checkout unchanged.
+
+The patch includes selected start-up and navigation fixes from [upstream 1.0.1](https://github.com/L0r3kp/MIBDash/releases/tag/MIBDash-1.0.1). Apply it to the pinned revision above. The upstream release and this project have independent version numbers.
 
 ### Installation boundary
 

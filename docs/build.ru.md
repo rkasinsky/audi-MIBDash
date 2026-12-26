@@ -6,10 +6,10 @@
 
 | Что собрать | Где исходники | Что получится |
 | --- | --- | --- |
-| Приложение MMI 1.6.2 | [Патч CREC](../patches/crec-allroad.patch) к исходному проекту MIBDash | `upstream/MIBDash/mmi/build/ClusterMapProbe.jar` |
+| Приложение MMI 1.6.3 | [Патч CREC](../patches/crec-allroad.patch) к исходному проекту MIBDash | `upstream/MIBDash/mmi/build/ClusterMapProbe.jar` |
 | Мост ESP32-C3 1.3.20 | [Скетч и заголовки](../firmware/audi_crec_esp32c3/) | `firmware/audi_crec_esp32c3/build/audi_crec_esp32c3.ino.bin` и вспомогательные образы |
 
-Собирай оба компонента из одной версии исходников. На MMI 1.6.1 уже есть поля `LVL` и `CL`, но предупреждение о давлении в конкретном баллоне требует новой пары 1.6.2 и 1.3.20.
+Собирай оба компонента из одной версии исходников. На MMI 1.6.1 уже есть поля `LVL` и `CL`, но предупреждение о давлении в конкретном баллоне требует MIBDash 1.6.2 или новее и ESP 1.3.20.
 
 ## 1. Чистая копия проекта
 
@@ -36,6 +36,8 @@ jar tf upstream/MIBDash/mmi/build/ClusterMapProbe.jar | grep 'local/mibdash/Scre
 [Скрипт](../tools/build-mmi.sh) загружает [MIBDash на коммите ae48d86](https://github.com/L0r3kp/MIBDash/tree/ae48d86153704f53910bdff5484cee1267a16699), проверяет и применяет патч CREC, затем запускает сборку для J9. В конце должна появиться строка `local/mibdash/Screen.class`. Название `ClusterMapProbe.jar` приходит из исходного проекта. Сообщение о пропуске CarDiag при отсутствии `LSD_JAR` ожидаемо.
 
 Если папка `upstream/MIBDash` уже существует, скрипт остановится, сохранив её содержимое. Для повторной сборки того же патча после правки Java выполни `sh upstream/MIBDash/mmi/build.sh`. Если изменился сам патч, используй новую копию проекта. Обычный `git pull` не обновляет уже подготовленное вложенное дерево.
+
+В патч перенесены отдельные исправления запуска и NAV из [MIBDash 1.0.1](https://github.com/L0r3kp/MIBDash/releases/tag/MIBDash-1.0.1). Скрипт по-прежнему применяет патч к ревизии ae48d86. Номера версий исходного проекта и адаптации CREC независимы.
 
 ### Что нужно для установки на MMI
 

@@ -17,14 +17,15 @@ The reference setup uses the colour instrument cluster’s NAV window. Check the
 
 ## What has been verified
 
-- **On the bench** · C++ protocol tests, the portal UI, J9 bytecode checks and 18 Java simulator suites. The gallery shows the application frame without the car’s own overlays.
-- **In a vehicle** · ECU telemetry through the ESP32-C3, all five polling profiles, steering wheel page changes and the raised footer. The 1.6.1 receiver and 1.3.19 bridge exchanged telemetry. The 1.6.2 / 1.3.20 pair is bench-tested. Confirm the combined clutch query, suspension transitions and pressure advisory on your hardware.
+- **On the bench** · C++ protocol tests, the portal UI, J9 bytecode checks and 19 Java simulator suites. The gallery shows the application frame without the car’s own overlays.
+- **In a vehicle** · ECU telemetry through the ESP32-C3, all five polling profiles, steering wheel page changes and the raised footer. The 1.6.1 receiver and 1.3.19 bridge exchanged telemetry. The 1.6.3 / 1.3.20 pair is bench-tested. Confirm the combined clutch query, suspension transitions and pressure advisory on your hardware.
 - **Outside this release** · Factory firmware, boot changes, an SD installer and CarPlay integration patches. Compiling the JAR does not add these components.
 
 ## Troubleshooting
 
 | Symptom | First check |
 | --- | --- |
+| START shows NO OBD DATA | No initial link for two minutes. Check ESP power, Wi-Fi, BLE and UDP confirmation using STATUS. A previously connected session shows NO LINK instead. |
 | The ESP connects but NAV has no MIBDash menu | [Verify the MMI application](../INSTALL.md#start-here) separately. |
 | The portal opens, but RPM shows a dash | Check BLE status and whether another client is holding the adapter. |
 | The bridge has BLE and no Wi-Fi | Verify the 2.4 GHz hotspot settings using the setup portal. |

@@ -1,3 +1,18 @@
+diff --git a/mmi/build.sh b/mmi/build.sh
+index 074dbccfc6f08a99862e72a34b076fc826ccffd9..3695ee718b44dc2ab375255ca3308d604ca4a469 100644
+--- a/mmi/build.sh
++++ b/mmi/build.sh
+@@ -26,6 +26,10 @@ bad=0
+ for f in $(find build/jar -name '*.class'); do
+     out=$(javap -c -p -v "$f")
+     echo "$out" | grep -q "major version: 46" || { echo "NOT v46: $f"; bad=1; }
++    # "ldc ... // class X" = a class literal (X.class) - invalid in a v46 class (J9 refused NaviLabel in beta4b/4c)
++    if echo "$out" | grep -E "ldc(_w)? +#[0-9]+ +// class " >/dev/null; then
++        echo "CLASS LITERAL (ldc class) in $f:"; echo "$out" | grep -E "ldc(_w)? +#[0-9]+ +// class " | head -5; bad=1
++    fi
+     if echo "$out" | grep -E "StringBuilder|invokedynamic|Integer.valueOf|Long.valueOf|Boolean.valueOf|StringConcatFactory|\.class\b.*ldc" >/dev/null; then
+         echo "FORBIDDEN in $f:"; echo "$out" | grep -E "StringBuilder|invokedynamic|Integer.valueOf|Long.valueOf|Boolean.valueOf|StringConcatFactory" | head -5; bad=1
+     fi
 diff --git a/mmi/sim/src/local/mibdash/Sim.java b/mmi/sim/src/local/mibdash/Sim.java
 index c61e673a9a8bb9c76a301f0efcb216f65951e361..3d94161849f7271fbaa46f7a14a2063a2d89bee9 100644
 --- a/mmi/sim/src/local/mibdash/Sim.java
@@ -223,6 +238,113 @@ index 0000000000000000000000000000000000000000..ff88bb0e0641e94bd240f7693836508f
 +            }
 +        }
 +        System.out.println("BLACK OK: 120 frames, 2 languages, NAV clearance, safe bounds, disconnect and slides");
++    }
++}
+diff --git a/mmi/sim/tests/BootGuardTest.java b/mmi/sim/tests/BootGuardTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..7c81acfba4989efc97fc75604852d3f968926439
+--- /dev/null
++++ b/mmi/sim/tests/BootGuardTest.java
+@@ -0,0 +1,101 @@
++package local.mibdash;
++
++import java.io.File;
++import java.nio.file.Files;
++import java.lang.reflect.Constructor;
++import java.lang.reflect.Field;
++import java.lang.reflect.Method;
++import de.audi.tghu.development.Activator;
++import org.osgi.framework.BundleActivator;
++import org.osgi.framework.BundleContext;
++
++public final class BootGuardTest {
++    private static final long NOW = 1750000000000L;
++
++    private static void write(String name,String text) throws Exception {
++        Files.write(new File(name).toPath(),text.getBytes("US-ASCII"));
++    }
++    private static boolean exists(String name) { return new File(name).exists(); }
++    private static void field(Class<?> type,Object target,String name,Object value) throws Exception {
++        Field f=type.getDeclaredField(name);
++        f.setAccessible(true);
++        f.set(target,value);
++    }
++    private static void confirm() throws Exception {
++        Method method=Probe.class.getDeclaredMethod("confirmBoot");
++        method.setAccessible(true);
++        method.invoke(null);
++    }
++    private static void pending(String prev) throws Exception {
++        write(Probe.BOOT_FLAG,"");
++        write(Probe.FAIL1,"");
++        write(Probe.FAIL2,"");
++        write(Probe.LAST_LAUNCH,prev);
++    }
++    private static void stop(boolean healthy,boolean throwOnStop,long age) throws Exception {
++        Constructor<?> c=Probe.class.getDeclaredConstructors()[0];
++        c.setAccessible(true);
++        Probe p=(Probe)c.newInstance(new Object[]{null});
++        field(Probe.class,null,"instance",p);
++        field(Probe.class,p,"serviced",true);
++        field(Probe.class,p,"serviceFailed",!healthy);
++        field(Probe.class,p,"startedAt",System.currentTimeMillis()-age);
++        Activator a=new Activator();
++        if (throwOnStop) field(Activator.class,a,"hmiActivator",new BundleActivator(){
++            public void start(BundleContext ctx) {}
++            public void stop(BundleContext ctx) { throw new IllegalStateException("stop failed"); }
++        });
++        try {
++            a.stop(null);
++            assert !throwOnStop;
++        } catch (IllegalStateException failure) {
++            assert throwOnStop && "stop failed".equals(failure.getMessage());
++        }
++    }
++    public static void main(String[] args) throws Exception {
++        if (Root.R==null) throw new IllegalStateException("Simulator only");
++        new File(Probe.BOOT_FLAG).getParentFile().mkdirs();
++        for(String prev:new String[]{"", "0", "-1", "bad", "10000",
++                Long.toString(NOW+1),Long.toString(NOW-180000), Long.toString(NOW-15000)}) {
++            pending(prev);
++            Probe.beginBoot(NOW);
++            assert exists(Probe.FAIL1) && exists(Probe.FAIL2) && exists(Probe.BOOT_FLAG);
++        }
++        pending(Long.toString(NOW-180001));
++        Probe.beginBoot(NOW);
++        assert !exists(Probe.FAIL1) && !exists(Probe.FAIL2) && exists(Probe.BOOT_FLAG);
++        assert Long.toString(NOW).equals(Trip.readFile(Probe.LAST_LAUNCH).trim());
++        pending(Long.toString(NOW-86400000));
++        Probe.beginBoot(1500); // uptime instead of a reliable clock
++        assert exists(Probe.FAIL1) && exists(Probe.FAIL2);
++        Probe.beginBoot(NOW);
++        assert exists(Probe.FAIL1);
++        pending(Long.toString(NOW-86400000));
++        write(Probe.DISABLED,"");
++        Probe.beginBoot(NOW);
++        assert exists(Probe.DISABLED) && exists(Probe.FAIL1) && exists(Probe.FAIL2);
++        stop(true,false,1500);
++        assert exists(Probe.BOOT_FLAG);
++        new File(Probe.DISABLED).delete();
++        stop(true,false,1500);
++        assert exists(Probe.BOOT_FLAG);
++        confirm();
++        write(Probe.BOOT_FLAG,"");
++        stop(false,false,1500);
++        assert exists(Probe.BOOT_FLAG);
++        stop(true,true,1500);
++        assert exists(Probe.BOOT_FLAG);
++        stop(true,false,12000);
++        assert exists(Probe.BOOT_FLAG);
++        stop(true,false,-12000);
++        assert exists(Probe.BOOT_FLAG);
++        stop(true,false,1500);
++        assert !exists(Probe.BOOT_FLAG) && exists(Probe.SHORT_STOP);
++        write(Probe.BOOT_FLAG,"");
++        stop(true,false,1500);
++        assert exists(Probe.BOOT_FLAG);
++        confirm();
++        assert !exists(Probe.SHORT_STOP) && !exists(Probe.BOOT_FLAG);
++        System.out.println("BOOT OK: gap boundary, unreliable clock, stop callbacks, failure and repeat guard");
 +    }
 +}
 diff --git a/mmi/sim/tests/ClutchLevelTest.java b/mmi/sim/tests/ClutchLevelTest.java
@@ -693,10 +815,10 @@ index 0000000000000000000000000000000000000000..f3d419e7c1b9b4868aaaff318408719a
 +}
 diff --git a/mmi/sim/tests/NaviLabelTest.java b/mmi/sim/tests/NaviLabelTest.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..f42d5c767621cd5bbdd35026ebe7ba205a3bea49
+index 0000000000000000000000000000000000000000..90e79330f55628eabf882483f9614012fcffe041
 --- /dev/null
 +++ b/mmi/sim/tests/NaviLabelTest.java
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,91 @@
 +package local.mibdash;
 +
 +import java.lang.reflect.Constructor;
@@ -715,6 +837,26 @@ index 0000000000000000000000000000000000000000..f42d5c767621cd5bbdd35026ebe7ba20
 +        public void setCurrentStreet(String s) { current = s; }
 +        public void setTurnToStreet(String s, String t) { turn = s; next = t; }
 +        public void setCityName(String s) { city = s; }
++    }
++
++    public static class Manager {
++        public Info dsiKOMONavInfo;
++    }
++    private static final class Wrapper implements java.lang.reflect.InvocationHandler {
++        private Info delegate;
++        Wrapper(Info delegate) { this.delegate=delegate; }
++        public Object invoke(Object o,Method method,Object[] args) throws Throwable {
++            return method.invoke(delegate,args);
++        }
++    }
++    private static void set(String name,Object value) throws Exception {
++        java.lang.reflect.Field f=NaviLabel.class.getDeclaredField(name);
++        f.setAccessible(true);
++        f.set(null,value);
++    }
++    private static Info wrap(Info i) {
++        return (Info)Proxy.newProxyInstance(Info.class.getClassLoader(),
++                new Class[]{Info.class},new Wrapper(i));
 +    }
 +
 +    public static void main(String[] args) throws Exception {
@@ -739,6 +881,32 @@ index 0000000000000000000000000000000000000000..f42d5c767621cd5bbdd35026ebe7ba20
 +        assert "allroad".equals(car.current) && "".equals(car.turn) && "".equals(car.next);
 +        hide.invoke(filter,false);
 +        assert "Left".equals(car.turn) && "Right".equals(car.next);
++        Manager manager=new Manager();
++        set("manager",manager);
++        set("field",Manager.class.getField("dsiKOMONavInfo"));
++        set("proxy",nav);
++        set("handler",filter);
++        Method install=NaviLabel.class.getDeclaredMethod("install");
++        install.setAccessible(true);
++        Info other=wrap(wrap(nav));
++        manager.dsiKOMONavInfo=other;
++        for (int i=0;i<50;i++) install.invoke(null);
++        assert manager.dsiKOMONavInfo==other;
++        hide.invoke(filter,true);
++        other.setTurnToStreet("","");
++        other.setCurrentStreet("Third");
++        assert "allroad".equals(car.current);
++        hide.invoke(filter,false);
++        assert "Third".equals(car.current);
++        Cockpit replacement=new Cockpit();
++        manager.dsiKOMONavInfo=replacement;
++        install.invoke(null);
++        Info fresh=manager.dsiKOMONavInfo;
++        assert fresh!=replacement && fresh!=other;
++        install.invoke(null);
++        assert manager.dsiKOMONavInfo==fresh;
++        fresh.setCurrentStreet("After reconnect");
++        assert "After reconnect".equals(replacement.current);
 +        System.out.println("NAV OK: allroad badge, updates, street, city and turn restored");
 +    }
 +}
@@ -1221,10 +1389,10 @@ index 0000000000000000000000000000000000000000..0d5143c785043659512153fd94dd919f
 +}
 diff --git a/mmi/sim/tests/StartTest.java b/mmi/sim/tests/StartTest.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..9174d3543985348757ed94cbb28c493759324202
+index 0000000000000000000000000000000000000000..b291dd180f4e6fc7fee29420963bc9ebe3b0da82
 --- /dev/null
 +++ b/mmi/sim/tests/StartTest.java
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,82 @@
 +package local.mibdash;
 +
 +import java.lang.reflect.Field;
@@ -1261,6 +1429,15 @@ index 0000000000000000000000000000000000000000..9174d3543985348757ed94cbb28c4937
 +        String cold = " full=1 rpm=1100 cool=50 oil=-5 gbx=0 diff=-5";
 +        parse.invoke(null, "CMD1 n=1 spd=0" + cold, "test");
 +        Screen screen = Screen.load();
++        assert screen.waitStep(false,false,100L)==0;
++        assert screen.waitStep(false,false,20099L)==0;
++        assert screen.waitStep(false,false,20100L)==1;
++        assert screen.waitStep(false,false,120099L)==1;
++        assert screen.waitStep(false,false,120100L)==2;
++        assert screen.waitStep(false,false,1L)==0;
++        assert screen.waitStep(true,true,70000L)==0;
++        assert screen.waitStep(false,true,70001L)==3;
++        assert screen.waitStep(false,false,70002L)==0;
 +        screen.picture(Screen.ENGINE, Screen.CAR_START, true);
 +        click.invoke(null);
 +        expect(Screen.CAR_STATS);
@@ -1533,6 +1710,45 @@ index 0000000000000000000000000000000000000000..fd48e5a37b19846b05bdc56b62581cef
 +        System.out.println("WARMUP OK: START and TEMPS pixels, 26 scenarios, data gaps, shutdown and alert priority");
 +    }
 +}
+diff --git a/mmi/src/de/audi/tghu/development/Activator.java b/mmi/src/de/audi/tghu/development/Activator.java
+index 1887eb0d2d9f70affdf1aa1dfafe9d5d544040cf..c8563a37c90a5ebcb213b197e477442ab03c8ed0 100644
+--- a/mmi/src/de/audi/tghu/development/Activator.java
++++ b/mmi/src/de/audi/tghu/development/Activator.java
+@@ -19,8 +19,8 @@ import org.osgi.framework.BundleContext;
+  * and exceptions from them pass through unchanged. The stock sub-activators
+  * still come from DevelopmentStubHigh.jar.
+  *
+- * Added after the three have started: clear the boot guard and start the
+- * probe thread. That part catches everything and never throws.
++ * Start the probe after all three activators. Report an orderly shutdown
++ * only after all three stop callbacks return successfully.
+  *
+  * Java 1.2 class library and language only (the unit's J9).
+  */
+@@ -43,14 +43,22 @@ public class Activator implements BundleActivator {
+     }
+ 
+     public void stop(BundleContext context) throws Exception {
++        Probe stopped = null;
+         try {
+-            Probe.shutdown();
++            stopped = Probe.shutdown();
+         } catch (Throwable t) {
+             // the probe never stands in the way of the stock stop
+         }
+         appActivator.stop(context);
+         smActivator.stop(context);
+         hmiActivator.stop(context);
++        if (stopped != null) {
++            try {
++                stopped.bundleStopped();
++            } catch (Throwable ignored) {
++                // The stock activators have already stopped.
++            }
++        }
+     }
+ 
+     private void startProbe(BundleContext context) {
 diff --git a/mmi/src/local/mibdash/Car.java b/mmi/src/local/mibdash/Car.java
 index b342b1e72b6fd2693fc841272cab6d67d53744db..fe1e5100492e769633d844b3a5713d5f1a56ed56 100644
 --- a/mmi/src/local/mibdash/Car.java
@@ -1762,7 +1978,7 @@ index 0e8d48778918d714e23c97bc4a9f562310b98d79..18bf674c64981eeeed672e79853aeca5
              return 100L; // the ESP32 sends 5 (performance: 10) times a second
          }
 diff --git a/mmi/src/local/mibdash/NaviLabel.java b/mmi/src/local/mibdash/NaviLabel.java
-index 19305e62c7a2c655788799d3a1c2ec2c7e20d220..174841d7791186b64b195be4f842bdf0e8ae42d2 100644
+index 19305e62c7a2c655788799d3a1c2ec2c7e20d220..5fd1c943e54d7435e5cc301459a007804a0b785a 100644
 --- a/mmi/src/local/mibdash/NaviLabel.java
 +++ b/mmi/src/local/mibdash/NaviLabel.java
 @@ -9,15 +9,15 @@ import java.lang.reflect.Proxy;
@@ -1832,7 +2048,7 @@ index 19305e62c7a2c655788799d3a1c2ec2c7e20d220..174841d7791186b64b195be4f842bdf0
                              : "navi label: street name back");
                  }
              }
-@@ -105,11 +92,6 @@ public final class NaviLabel implements InvocationHandler {
+@@ -105,32 +92,10 @@ public final class NaviLabel implements InvocationHandler {
          }
      }
  
@@ -1843,8 +2059,120 @@ index 19305e62c7a2c655788799d3a1c2ec2c7e20d220..174841d7791186b64b195be4f842bdf0
 -
      /* Wraps the navigation's current DSIKOMONavInfo (again after a reconnect). */
      private static void install() throws Exception {
-         if (manager == null) {
-@@ -225,13 +207,10 @@ public final class NaviLabel implements InvocationHandler {
+-        if (manager == null) {
+-            Class nav = findNavigation();
+-            if (nav == null) {
+-                return;
+-            }
+-            Object n = nav.getMethod("getInstance", new Class[0]).invoke(null, new Object[0]);
+-            if (n == null) {
+-                log("navi label: navigation not started yet");
+-                return;
+-            }
+-            manager = nav.getMethod("getDSIKOMOManager", new Class[0]).invoke(n, new Object[0]);
+-            if (manager == null) {
+-                log("navi label: navigation has no cockpit manager yet");
+-                return;
+-            }
+-            field = manager.getClass().getDeclaredField("dsiKOMONavInfo");
+-            field.setAccessible(true);
+-            Menu.log(new StringBuffer("navi label: navigation found (").append(nav.getClassLoader() == null ? "boot" : "bundle")
+-                    .append(" loader), field type ").append(field.getType().getName()).toString());
++        if (!locate()) {
++            return;
+         }
+         Object cur = field.get(manager);
+         if (cur == null) {
+@@ -140,6 +105,18 @@ public final class NaviLabel implements InvocationHandler {
+         if (cur == proxy) {
+             return;
+         }
++        // beta4b: another program (VehLog) may have wrapped our wrapper. Both
++        // re-wrapping every 3 s would grow the chain without end (each street
++        // name passing through thousands of wrappers). Our filter still works
++        // under theirs, so leave it.
++        if (proxy != null && chainHas(cur, proxy, 6)) {
++            if (!chainLogged) {
++                chainLogged = true;
++                Menu.log(new StringBuffer("navi label: our filter is under another wrapper (").append(cur.getClass().getName())
++                        .append(") - not wrapping again").toString());
++            }
++            return;
++        }
+         Class ifc = field.getType();
+         NaviLabel h = new NaviLabel(cur, ifc);
+         Object p = Proxy.newProxyInstance(ifc.getClassLoader(), new Class[] {ifc}, h);
+@@ -154,6 +131,69 @@ public final class NaviLabel implements InvocationHandler {
+         Menu.log(again ? "navi label: navigation service reconnected - filter on again" : "navi label: filter on the navigation service");
+     }
+ 
++    /* beta4b: true when target is o or is reachable from o through the
++     * invocation handlers of reflection proxies (their fields), depth levels deep. */
++    private static boolean chainHas(Object o, Object target, int depth) {
++        if (o == target) {
++            return true;
++        }
++        if (o == null || depth <= 0) {
++            return false;
++        }
++        try {
++            if (!Proxy.isProxyClass(o.getClass())) {
++                return false;
++            }
++            Object h = Proxy.getInvocationHandler(o);
++            for (Class c = h.getClass(); c != null && c.getSuperclass() != null; c = c.getSuperclass()) {   // beta4d: no Object.class (a class literal is ldc class: invalid in a v46 class, J9 refused NaviLabel)
++                Field[] fs = c.getDeclaredFields();
++                for (int i = 0; i < fs.length; i++) {
++                    if (fs[i].getType().isPrimitive()) {
++                        continue;
++                    }
++                    if (java.lang.reflect.Modifier.isStatic(fs[i].getModifiers())) {
++                        continue;
++                    }
++                    fs[i].setAccessible(true);
++                    Object v = fs[i].get(h);
++                    if (v != null && v != o && chainHas(v, target, depth - 1)) {
++                        return true;
++                    }
++                }
++            }
++        } catch (Throwable t) {
++            // not readable: treat as not ours
++        }
++        return false;
++    }
++
++    private static boolean chainLogged;
++
++    /* Finds the navigation's DSIKOMOManager and its field once. */
++    private static boolean locate() throws Exception {
++        if (manager == null) {
++            Class nav = findNavigation();
++            if (nav == null) {
++                return false;
++            }
++            Object n = nav.getMethod("getInstance", new Class[0]).invoke(null, new Object[0]);
++            if (n == null) {
++                log("navi label: navigation not started yet");
++                return false;
++            }
++            manager = nav.getMethod("getDSIKOMOManager", new Class[0]).invoke(n, new Object[0]);
++            if (manager == null) {
++                log("navi label: navigation has no cockpit manager yet");
++                return false;
++            }
++            field = manager.getClass().getDeclaredField("dsiKOMONavInfo");
++            field.setAccessible(true);
++            Menu.log(new StringBuffer("navi label: navigation found (").append(nav.getClassLoader() == null ? "boot" : "bundle")
++                    .append(" loader), field type ").append(field.getType().getName()).toString());
++        }
++        return true;
++    }
++
+     /* The Navigation class: our loader first, then the loaders of services
+      * registered by the bundles (the navigation's own bundle among them). */
+     private static Class findNavigation() {
+@@ -225,13 +265,10 @@ public final class NaviLabel implements InvocationHandler {
          }
          hide = on;
          if (on) {
@@ -1859,7 +2187,7 @@ index 19305e62c7a2c655788799d3a1c2ec2c7e20d220..174841d7791186b64b195be4f842bdf0
              // the same order as ClusterService.setKombiStreetInformation
              if (turn.length() > 0) {
                  mTurn.invoke(real, new Object[] {turn, turn2});
-@@ -252,7 +231,7 @@ public final class NaviLabel implements InvocationHandler {
+@@ -252,7 +289,7 @@ public final class NaviLabel implements InvocationHandler {
              if ("setCurrentStreet".equals(name) && a != null && a.length == 1) {
                  current = a[0] == null ? "" : (String) a[0];
                  if (hide) {
@@ -1868,7 +2196,7 @@ index 19305e62c7a2c655788799d3a1c2ec2c7e20d220..174841d7791186b64b195be4f842bdf0
                  }
              } else if ("setTurnToStreet".equals(name) && a != null && a.length == 2) {
                  turn = a[0] == null ? "" : (String) a[0];
-@@ -281,26 +260,6 @@ public final class NaviLabel implements InvocationHandler {
+@@ -281,26 +318,6 @@ public final class NaviLabel implements InvocationHandler {
          }
      }
  
@@ -2639,8 +2967,220 @@ index 1b4a346a30900cea84a72066a325b553f025d46d..287aed085da66d196ee92870cc38b135
          }
      }
  
+diff --git a/mmi/src/local/mibdash/Probe.java b/mmi/src/local/mibdash/Probe.java
+index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015cbb06046 100644
+--- a/mmi/src/local/mibdash/Probe.java
++++ b/mmi/src/local/mibdash/Probe.java
+@@ -58,6 +58,10 @@ public final class Probe implements Runnable {
+     private final IFrameworkAccess framework;
+     private final ProbeFilter filter = new ProbeFilter();
+     private volatile boolean stopped;
++    private volatile boolean serviced;
++    private volatile boolean serviceFailed;
++    private long startedAt;
++    private boolean confirmed;
+ 
+     /* Guarded by LOCK. */
+     private static boolean recording;
+@@ -77,15 +81,87 @@ public final class Probe implements Runnable {
+     /* ---------------------------------------------------------------- start */
+ 
+     public static void bootReached() {
+-        status("green menu bundle started; boot confirmed after 10 s up");
++        status("green menu bundle started; awaiting 10 s boot confirmation");
+     }
+ 
+-    /* Boot guard (P3g): lsd.sh leaves mibdash/starting at every start with the
+-     * probe; a start that never gets here (10 s up) counts as failed,
+-     * and three failed starts in a row make lsd.sh start the HMI without it. */
++    // Adapted from MIBDash 1.0.1. Some units expose uptime instead of a
++    // wall clock. Never infer a long park from uptime or a clock rollback.
++    static final String LAST_LAUNCH = Root.f("/mnt/persist/mibdash/last_launch");
++    static final String DISABLED = Root.f("/mnt/persist/mibdash/disabled");
++    static final String SHORT_STOP = Root.f("/mnt/persist/mibdash/short_stop");
++    static final long SHORT_RUN_GAP_MS = 180000L;
++    private static final long FIRST_VALID_MS = 1577836800000L; // 2020
++    private static final long LAST_VALID_MS = 4102444800000L; // 2100
++
++    static void beginBoot(long now) {
++        try {
++            if (new File(DISABLED).exists() || !new File(BOOT_FLAG).isFile()) return;
++            long before = -1;
++            String saved = Trip.readFile(LAST_LAUNCH);
++            if (saved != null) {
++                try {
++                    before = Long.parseLong(saved.trim());
++                } catch (NumberFormatException ignored) {
++                    // No reliable previous start.
++                }
++            }
++            boolean valid = now >= FIRST_VALID_MS && now < LAST_VALID_MS;
++            boolean isolated = valid && before >= FIRST_VALID_MS &&
++                               now > before && now - before > SHORT_RUN_GAP_MS;
++            if (!valid && before <= 0L) return;
++            FileOutputStream out = new FileOutputStream(LAST_LAUNCH);
++            try {
++                out.write(Long.toString(valid ? now : 0L).getBytes());
++                out.write(10);
++            } finally {
++                out.close();
++            }
++            File f1 = new File(FAIL1);
++            File f2 = new File(FAIL2);
++            if (f1.exists() || f2.exists()) {
++                if (isolated) {
++                    if (f1.isFile()) f1.delete();
++                    if (f2.isFile()) f2.delete();
++                    status(f1.exists() || f2.exists() ? "boot: failure markers retained"
++                            : "boot: earlier short session discounted after long gap");
++                } else {
++                    status("boot: previous start unconfirmed, no reliable long gap");
++                }
++            }
++        } catch (Throwable t) {
++            status("boot history error", t);
++        }
++    }
++
++    // An orderly OSGi stop can precede the 10 s confirmation. Only handle
++    // one isolated, healthy shutdown. A second short stop before confirmation
++    // must go through the normal guard, as must any crash or failed start.
++    public void bundleStopped() {
++        synchronized (LOCK) {
++            if (instance != null || !stopped || !serviced || serviceFailed || confirmed) return;
++            long elapsed = System.currentTimeMillis() - startedAt;
++            if (elapsed < 0 || elapsed >= CONFIRM_MS) return;
++            try {
++                File flag = new File(BOOT_FLAG);
++                if (!flag.isFile() || new File(DISABLED).exists() ||
++                        new File(FAIL1).exists() || new File(FAIL2).exists()) return;
++                if (!new File(SHORT_STOP).createNewFile()) {
++                    status("boot: repeated short stop, guard retained");
++                    return;
++                }
++                status(flag.delete() ? "boot: clean bundle stop before 10 s"
++                                     : "boot: short stop, starting marker retained");
++            } catch (Throwable t) {
++                status("short stop check error", t);
++            }
++        }
++    }
++
++    // lsd.sh stops loading MIBDash after three failed starts in a row.
+     private static void confirmBoot() {
+         try {
+             boolean a = new File(BOOT_FLAG).delete();
++            new File(SHORT_STOP).delete();
+             boolean b = new File(FAIL1).delete();
+             b = new File(FAIL2).delete() || b;
+             StringBuffer m = new StringBuffer("boot confirmed after 10 s");
+@@ -102,14 +178,18 @@ public final class Probe implements Runnable {
+     }
+ 
+     public static void launch(IFrameworkAccess framework) {
++        Probe current;
+         synchronized (LOCK) {
+             if (instance != null) {
+                 status("launch: already running");
+                 return;
+             }
+-            instance = new Probe(framework);
++            current = new Probe(framework);
++            current.startedAt = System.currentTimeMillis();
++            instance = current;
++            beginBoot(current.startedAt);
+         }
+-        Thread t = new Thread(instance, "ClusterMapProbe");
++        Thread t = new Thread(current, "ClusterMapProbe");
+         t.setDaemon(true);
+         // normal priority: the menu's pictures must keep time while the HMI is busy
+         t.setPriority(Thread.NORM_PRIORITY);
+@@ -117,12 +197,13 @@ public final class Probe implements Runnable {
+         status(framework == null ? "launched (framework is null)" : "launched");
+     }
+ 
+-    public static void shutdown() {
++    public static Probe shutdown() {
+         Probe p;
+         synchronized (LOCK) {
+             p = instance;
+             instance = null;
+         }
++        if (p != null) p.stopped = true;
+         Menu.shutdown();
+         try {
+             Vu.shutdown();
+@@ -135,9 +216,9 @@ public final class Probe implements Runnable {
+             // ignore
+         }
+         if (p != null) {
+-            p.stopped = true;
+             p.stopRecording("bundle stopped");
+         }
++        return p;
+     }
+ 
+     /* ---------------------------------------------------------------- loop */
+@@ -153,7 +234,6 @@ public final class Probe implements Runnable {
+         }
+         long lastTick = 0;
+         long started = System.currentTimeMillis();
+-        boolean confirmed = false;
+         boolean vuStarted = false;
+         while (!stopped) {
+             synchronized (Menu.M) {
+@@ -169,6 +249,7 @@ public final class Probe implements Runnable {
+             try {
+                 Menu.service();
+             } catch (Throwable t) {
++                serviceFailed = true;
+                 status("menu error", t);
+             }
+             try {
+@@ -176,6 +257,7 @@ public final class Probe implements Runnable {
+                 EspOta.service();                           // MIBDash: ESP32 update from the SD card
+                 EspLog.service();                           // beta2: ESP log for "Save logs"
+             } catch (Throwable t) {
++                serviceFailed = true;
+                 status("bt error", t);
+             }
+             // beta3: VU meter stage 1 (read only, GEM switch). Its own try: on
+@@ -190,13 +272,22 @@ public final class Probe implements Runnable {
+                 try {
+                     Obd.service();
+                 } catch (Throwable t) {
++                    serviceFailed = true;
+                     status("obd error", t);
+                 }
+             }
++            if (!stopped) serviced = true;
+             long now = System.currentTimeMillis();
+-            if (!confirmed && (now - started >= CONFIRM_MS || now < started)) {
+-                confirmed = true;
+-                confirmBoot();
++            if (!confirmed && now < started) {
++                started = now;
++                serviceFailed = true;
++            }
++            if (!confirmed && now - started >= CONFIRM_MS) {
++                synchronized (LOCK) {
++                    if (stopped || instance != this) break;
++                    confirmed = true;
++                    confirmBoot();
++                }
+             }
+             // VU thread keeps its old start time (30 s up): only the boot
+             // confirmation moved to 10 s in 1.0 (12.12).
+@@ -216,6 +307,7 @@ public final class Probe implements Runnable {
+             try {
+                 tick();
+             } catch (Throwable t) {
++                serviceFailed = true;
+                 status("tick error", t);
+                 stopRecording("tick error");
+             }
 diff --git a/mmi/src/local/mibdash/Screen.java b/mmi/src/local/mibdash/Screen.java
-index b182ba7219bd4b1109b63317389eb2055269ecfe..032728c488e6872fec029bcc32010f7581f5d711 100644
+index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926d7b7ce0e 100644
 --- a/mmi/src/local/mibdash/Screen.java
 +++ b/mmi/src/local/mibdash/Screen.java
 @@ -12,7 +12,7 @@ import java.util.zip.GZIPInputStream;
@@ -2971,7 +3511,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..032728c488e6872fec029bcc32010f75
          }
      }
  
-@@ -830,82 +904,721 @@ final class Screen {
+@@ -830,82 +904,736 @@ final class Screen {
          left(open.toString(), F_TITLE, x, 186, acc);
      }
  
@@ -3483,6 +4023,19 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..032728c488e6872fec029bcc32010f75
 +        right(num,F_TITLE,x,14,v==Trip.NONE ? C_DIM : tint==C_GOOD ? C_TEXT : tint);
 +    }
 +
++    // 1.0.1 waiting hints, kept inline so they cannot take over NAV or
++    // interrupt the roller. Only time spent waiting for the first link counts.
++    private long waitingSince = -1;
++    int waitStep(boolean live, boolean seen, long now) {
++        if (live || seen) {
++            waitingSince = -1;
++            return live ? 0 : 3;
++        }
++        if (waitingSince < 0 || now < waitingSince) waitingSince = now;
++        long elapsed = now - waitingSince;
++        return elapsed >= 120000L ? 2 : elapsed >= 20000L ? 1 : 0;
++    }
++
 +    private void startValues() {
 +        boolean live = Obd.linkAlive();
 +        int oil = live ? Obd.get(Obd.OIL) : Trip.NONE;
@@ -3497,12 +4050,14 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..032728c488e6872fec029bcc32010f75
 +        String title;
 +        String note;
 +        int[] color;
++        int wait = waitStep(live, Obd.everConnected(), System.currentTimeMillis());
 +        if (!live) {
-+            boolean ever = Obd.everConnected();
-+            title = ever ? "NO LINK" : (en ? "WAITING FOR OBD" : "OCZEKIWANIE NA OBD");
-+            note = ever
-+                ? (en ? "OBD signal lost" : "Brak sygnału z modułu OBD")
-+                : (en ? "Connecting to OBD adapter" : "Łączenie z modułem OBD");
++            title = wait==3 ? "NO LINK" : wait==2 ? (en ? "NO OBD DATA" : "BRAK DANYCH OBD")
++                    : (en ? "WAITING FOR OBD" : "OCZEKIWANIE NA OBD");
++            note = wait==3 ? (en ? "OBD signal lost" : "Brak sygnału z modułu OBD")
++                    : wait==2 ? (en ? "Check ESP power and Wi-Fi" : "Sprawdź zasilanie ESP i Wi-Fi")
++                    : wait==1 ? (en ? "Check ignition and adapter" : "Sprawdź zapłon i adapter")
++                    : (en ? "Connecting to OBD adapter" : "Łączenie z modułem OBD");
 +            color = C_DIM;
 +        } else if (crit != null || warn != null) {
 +            title = crit != null ? crit : warn;
@@ -3750,7 +4305,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..032728c488e6872fec029bcc32010f75
      }
  
      /* DPF page: soot calculated / measured (manufacturer data, later), the
-@@ -1045,7 +1758,7 @@ final class Screen {
+@@ -1045,7 +1773,7 @@ final class Screen {
                  left(lines[i], F_VALUE, x, 124 + i * 18, C_DIM);
              }
          }
@@ -3759,7 +4314,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..032728c488e6872fec029bcc32010f75
      }
  
      private void warnValues(int arg) {
-@@ -1076,97 +1789,375 @@ final class Screen {
+@@ -1076,97 +1804,375 @@ final class Screen {
          }
      }
  
@@ -4215,7 +4770,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..032728c488e6872fec029bcc32010f75
      }
  
      private static String join(String a, String b) {
-@@ -1177,7 +2168,7 @@ final class Screen {
+@@ -1177,7 +2183,7 @@ final class Screen {
  
      /* v / div with one decimal ("48.2"), v >= 0. */
      private static String tenthsOf(int v, int div) {
@@ -4224,7 +4779,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..032728c488e6872fec029bcc32010f75
          StringBuffer s = new StringBuffer(8);
          s.append(t / 10).append('.').append(t % 10);
          return s.toString();
-@@ -1344,7 +2335,7 @@ final class Screen {
+@@ -1344,7 +2350,7 @@ final class Screen {
                  centre(below, F_SMALL, cx, 214, bc);
              }
          }
@@ -4233,7 +4788,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..032728c488e6872fec029bcc32010f75
      }
  
      /* ------------------------------------------------------ fault codes */
-@@ -1839,7 +2830,7 @@ final class Screen {
+@@ -1839,7 +2845,7 @@ final class Screen {
          centre(String.valueOf(numbers[1]), F_MID, 566, 130, C_TEXT);
          centre(String.valueOf(numbers[2]), F_MID, 566, 180, C_TEXT);
          if (st == Game.RUNNING) {
@@ -4242,7 +4797,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..032728c488e6872fec029bcc32010f75
              return;
          }
          boolean drive = Menu.driving();
-@@ -1854,14 +2845,14 @@ final class Screen {
+@@ -1854,14 +2860,14 @@ final class Screen {
              if (drive) {
                  centre(t(T_DRIVE), F_TITLE, pcx, py0 + 12, C_AMBER);
                  centre(t(T_DRIVE2), F_SMALL, pcx, py0 + 44, C_DIM);
