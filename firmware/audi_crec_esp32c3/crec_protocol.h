@@ -40,6 +40,8 @@ enum SignalIdx : uint8_t {
   SIG_LAMBDA,
   SIG_K1, SIG_K2, SIG_K3, SIG_K4, SIG_K5, SIG_K6,
   SIG_TCU_TEMP,
+  SIG_LAMBDA2, SIG_LAMBDA_REQ, SIG_BOOST_REQ,
+  SIG_LEVEL, SIG_LEVEL_MAX, SIG_CLUTCH, SIG_AIR_LOW,
   SIG_COUNT
 };
 
@@ -70,6 +72,8 @@ static constexpr SignalSpec SIGNAL_SPECS[SIG_COUNT] = {
     {"k1", 4000}, {"k2", 4000}, {"k3", 4000},
     {"k4", 4000}, {"k5", 4000}, {"k6", 4000},
     {"tcu", 22000},   // gearbox electronics, independent of fluid temperature
+    {"lam2", 3000}, {"lreq", 3000}, {"breq", 3000},
+    {"lvl", 15000}, {"lvlmax", 15000}, {"clutch", 3000}, {"airlow", 45000},
 };
 
 static inline void appendFmt(char* buf, size_t cap, size_t& pos, const char* fmt, ...) {
@@ -114,33 +118,38 @@ static inline uint32_t remainingBudgetMs(uint32_t nowMs, uint32_t deadlineMs,
   return avail < maxWaitMs ? avail : maxWaitMs;
 }
 
-// Validate ELM327 AT configuration replies (e.g. ATE0, ATSH, ATCRA, ATFCS*).
-// Requires "OK" and rejects "?" / "ERROR".
-static inline bool isAtOkReply(const char* raw) {
-  if (!raw) return false;
-  bool foundOk = false;
-  const char* p = raw;
-  while (*p) {
+// A command can be echoed until ATE0 takes effect. Do not treat an OK
+// mixed with a previous response as confirmation of an address change.
+static inline bool isAtOkReply(const char* raw, const char* command = "ATE0") {
+  if (!raw || !command) return false;
+  bool echo = false, ok = false;
+  while (*raw) {
     char line[64];
-    size_t len = 0;
-    while (*p && *p != '\r' && *p != '\n') {
-      char c = *p++;
-      if (c != ' ' && c != '\t' && c != '>') {
-        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-        if (len + 1 < sizeof(line)) line[len++] = c;
-      }
+    size_t n = 0;
+    while (*raw && *raw != '\r' && *raw != '\n') {
+      char c = *raw++;
+      if (c == ' ' || c == '\t' || c == '>') continue;
+      if (n + 1 >= sizeof(line)) return false;
+      line[n++] = (c >= 'a' && c <= 'z') ? c - 'a' + 'A' : c;
     }
-    while (*p == '\r' || *p == '\n') p++;
-    if (len == 0) continue;
-    line[len] = '\0';
-    if (std::strstr(line, "?") != nullptr || std::strstr(line, "ERROR") != nullptr) {
-      return false;
-    }
+    while (*raw == '\r' || *raw == '\n') ++raw;
+    if (!n) continue;
+    if (ok) return false;
+    line[n] = '\0';
     if (std::strcmp(line, "OK") == 0) {
-      foundOk = true;
+      ok = true;
+      continue;
     }
+    if (echo) return false;
+    echo = true;
+    size_t pos = 0;
+    for (const char* q = command; *q; ++q) {
+      if (*q == ' ' || *q == '\t') continue;
+      if (pos >= n || line[pos++] != *q) return false;
+    }
+    if (pos != n) return false;
   }
-  return foundOk;
+  return ok;
 }
 
 // Validate ATZ reset reply: must contain ELM/VLINK/VGATE banner and no "?" / "ERROR".
@@ -228,6 +237,8 @@ static inline size_t parseHexBytes(const char* raw, const char* expectedPrefix,
         if (hexNibble(line[i]) < 0) return 0;
       }
       if (singleCandidates > 0) return 0;  // cannot mix single-frame and multi-frame
+      // Padding may finish the last frame, never begin another frame.
+      if (expectedLen >= 0 && multiLen >= static_cast<size_t>(expectedLen) * 2) return 0;
       int seq = hexNibble(line[0]);
       if (expectedSeq < 0) {
         if (seq != 0) return 0;
@@ -310,48 +321,54 @@ static inline size_t parseHexBytes(const char* raw, const char* expectedPrefix,
 // Decoders for Audi A6 C7.5 3.0 TFSI CREC Stage 2 (calibrated 1:1 with OBDeleven)
 static inline bool decodeMode01Rpm(const char* raw, int32_t& rpmOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "410C", b, sizeof(b)) < 4) return false;
+  if (parseHexBytes(raw, "410C", b, sizeof(b)) != 4) return false;
   rpmOut = static_cast<int32_t>(std::lround(readU16(b, 2) / 4.0));
   return true;
 }
 
 static inline bool decodeMode01Speed(const char* raw, int32_t& kmhOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "410D", b, sizeof(b)) < 3) return false;
+  if (parseHexBytes(raw, "410D", b, sizeof(b)) != 3) return false;
   kmhOut = b[2];
   return true;
 }
 
 static inline bool decodeMode01Coolant(const char* raw, int32_t& degCOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "4105", b, sizeof(b)) < 3) return false;
+  if (parseHexBytes(raw, "4105", b, sizeof(b)) != 3) return false;
   degCOut = static_cast<int32_t>(b[2]) - 40;
   return true;
 }
 
 static inline bool decodeMode01Baro(const char* raw, float& kpaOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "4133", b, sizeof(b)) < 3) return false;
+  if (parseHexBytes(raw, "4133", b, sizeof(b)) != 3) return false;
+  // Neither endpoint is a usable ambient-pressure reference for this car.
+  if (b[2] == 0 || b[2] == 0xFF) return false;
   kpaOut = static_cast<float>(b[2]);
   return true;
 }
 
-// SAE J1979 Mode 01 PID 34, sensor 1. AB is measured lambda,
-// CD is the current. Require the complete reply, never use commanded PID 44.
-static inline bool decodeLambdaMilli(const char* raw, int32_t& milli) {
-  uint8_t bytes[16];
-  if (parseHexBytes(raw, "4134", bytes, sizeof(bytes)) != 6) return false;
+// SAE J1979 Mode 01 wideband lambda and commanded lambda.
+static inline int32_t lambdaMilli(uint16_t raw) {
   // The cluster rounds thousandths to hundredths. Do not round a value
   // just below a half-cent up to a false tie in that second conversion.
-  const int32_t scaled = readU16(bytes, 2) * 1000;
-  milli = (scaled + 16384) / 32768;
+  const int32_t scaled = static_cast<int32_t>(raw) * 1000;
+  int32_t milli = (scaled + 16384) / 32768;
   if (milli % 10 == 5 && scaled < milli * 32768) --milli;
+  return milli;
+}
+
+static inline bool decodeLambdaMilli(const char* raw, int32_t& milli) {
+  uint8_t bytes[6];
+  if (parseHexBytes(raw, "4134", bytes, sizeof(bytes)) != sizeof(bytes)) return false;
+  milli = lambdaMilli(readU16(bytes, 2));
   return milli > 0 && milli <= 2000;
 }
 
 static inline bool decodeMode01VoltageCentiV(const char* raw, int32_t& centiVOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "4142", b, sizeof(b)) < 4) return false;
+  if (parseHexBytes(raw, "4142", b, sizeof(b)) != 4) return false;
   // PID 0x42 returns millivolts (u16). MIBDash expects hundredths of a volt.
   centiVOut = static_cast<int32_t>(std::lround(readU16(b, 2) / 10.0));
   return true;
@@ -359,21 +376,24 @@ static inline bool decodeMode01VoltageCentiV(const char* raw, int32_t& centiVOut
 
 static inline bool decodeMode01FuelRailBar(const char* raw, int32_t& barOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "4123", b, sizeof(b)) < 4) return false;
+  if (parseHexBytes(raw, "4123", b, sizeof(b)) != 4) return false;
   barOut = static_cast<int32_t>(std::lround(readU16(b, 2) * 0.1));
   return true;
 }
 
 static inline bool decodeUdsMapKpa(const char* raw, float& mapKpaOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "62202A", b, sizeof(b)) < 5) return false;
+  // Older recordings also read upstream pressure (2029) in the same
+  // request. Only 202A is the measured MAP, never use 2029 as a target.
+  const size_t n = parseHexBytes(raw, "62202A", b, sizeof(b));
+  if (n != 5 && !(n == 9 && readU16(b,5) == 0x2029)) return false;
   mapKpaOut = readU16(b, 3) * 0.1f;
   return true;
 }
 
 static inline bool decodeUdsOilTempC(const char* raw, float& oilCOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "62202F", b, sizeof(b)) < 5) return false;
+  if (parseHexBytes(raw, "62202F", b, sizeof(b)) != 5) return false;
   oilCOut = readU16(b, 3) * 0.1f - 273.15f;
   return true;
 }
@@ -420,19 +440,22 @@ static inline bool decodeUdsKnockWorstDeciDeg(const char* raw, int32_t& worstDec
   return true;
 }
 
-// Transmission controller DID 2104 uses a single offset byte. DID 1021
-// is a different two-byte channel for the transmission fluid.
+// Block 02 on the tested DL501. Identify the channel by DID even when
+// the fluid and controller happen to report the same temperature.
+static constexpr const char* ATF_QUERY = "222104";
+static constexpr const char* TCU_TEMP_QUERY = "220301";
+
 static inline bool decodeUdsTcuModuleTempC(const char* raw, int32_t& out) {
-  uint8_t bytes[16];
-  if (parseHexBytes(raw, "622104", bytes, sizeof(bytes)) != 4) return false;
+  uint8_t bytes[4];
+  if (parseHexBytes(raw, "620301", bytes, sizeof(bytes)) != sizeof(bytes)) return false;
   out = static_cast<int32_t>(bytes[3]) - 40;
   return true;
 }
 
-static inline bool decodeUdsTcuOilTempC(const char* raw, int32_t& gbxCOut) {
-  uint8_t b[16];
-  if (parseHexBytes(raw, "621021", b, sizeof(b)) != 5) return false;
-  gbxCOut = static_cast<int32_t>(readI16(b, 3));
+static inline bool decodeUdsTcuOilTempC(const char* raw, int32_t& out) {
+  uint8_t bytes[4];
+  if (parseHexBytes(raw, "622104", bytes, sizeof(bytes)) != sizeof(bytes)) return false;
+  out = static_cast<int32_t>(bytes[3]) - 40;
   return true;
 }
 
@@ -445,14 +468,14 @@ static inline bool decodeUdsSportdiffSensor(const char* raw, const char* prefix,
 
 static inline bool decodeUdsAirAccDeciBar(const char* raw, int32_t& deciBarOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "622BAE", b, sizeof(b)) < 4) return false;
+  if (parseHexBytes(raw, "622BAE", b, sizeof(b)) != 4) return false;
   deciBarOut = static_cast<int32_t>(std::lround(b[3] * 0.08f * 10.0f));
   return true;
 }
 
 static inline bool decodeUdsAirCompTempC(const char* raw, int32_t& tempCOut) {
   uint8_t b[16];
-  if (parseHexBytes(raw, "622B84", b, sizeof(b)) < 4) return false;
+  if (parseHexBytes(raw, "622B84", b, sizeof(b)) != 4) return false;
   tempCOut = static_cast<int32_t>(b[3]) - 50;
   return true;
 }
@@ -500,6 +523,16 @@ class MibBridge {
 
   void setSample(SignalIdx idx, int32_t val, uint32_t nowMs) {
     if (idx >= SIG_COUNT) return;
+    if ((idx == SIG_LEVEL || idx == SIG_LEVEL_MAX) && (val < 1 || val > 5)) {
+      invalidateSignal(idx);
+      return;
+    }
+    if ((idx == SIG_CLUTCH && (val < 0 || val > 1)) ||
+        (idx == SIG_AIR_LOW && (val < 1 || val > 15))) {
+      invalidateSignal(idx);
+      return;
+    }
+    if (idx == SIG_FUEL) highwayDlph_ = -1;
     ch_[idx].active = true;
     ch_[idx].fresh = true;
     ch_[idx].invalidated = false;
@@ -509,6 +542,15 @@ class MibBridge {
 
   uint32_t ageMs(SignalIdx idx, uint32_t now) const {
     return ch_[idx].active ? now - ch_[idx].seenMs : UINT32_MAX;
+  }
+
+  // Read without consuming the UDP sender's fresh/invalidated flags.
+  bool readSample(SignalIdx idx, uint32_t now, int32_t& value, uint32_t& age) const {
+    if (idx >= SIG_COUNT) return false;
+    age = ageMs(idx, now);
+    if (age > SIGNAL_SPECS[idx].stale_ms) return false;
+    value = ch_[idx].value;
+    return true;
   }
 
   unsigned fuelCoveragePct() const {
@@ -529,7 +571,18 @@ class MibBridge {
     return true;
   }
 
+  void setOptional(SignalIdx idx, int32_t value, uint32_t now) {
+    if (value==INT32_MIN) invalidateSignal(idx);
+    else setSample(idx,value,now);
+  }
+
   void invalidateLambda() { invalidateSignal(SIG_LAMBDA); }
+  void clearSport() {
+    invalidateLambda();
+    invalidateSignal(SIG_LAMBDA2);
+    invalidateSignal(SIG_LAMBDA_REQ);
+    invalidateSignal(SIG_BOOST_REQ);
+  }
   void invalidateTcuTemp() { invalidateSignal(SIG_TCU_TEMP); }
 
   void noteRpmMax(int32_t rpm) {
@@ -562,7 +615,16 @@ class MibBridge {
 
   // Integrate speed once, even if fuel is unavailable. The portion
   // eligible for averaging advances only when two new pairs bracket it.
-  void updateSpeed(int32_t kmh, uint32_t nowMs) {
+  bool updateSpeed(int32_t kmh, uint32_t nowMs) {
+    // The one-byte PID can saturate for a single sample. Preserve a
+    // plausible progression to 255, never seed a trip with that sentinel.
+    // The loose 50 km/h per second + 5 km/h allowance applies only to FF.
+    if (kmh < 0 || kmh > 255) return false;
+    if (kmh == 255) {
+      const uint32_t gap = nowMs - lastSpeedSampleMs_;
+      if (!hasSpeedSample_ || gap > SPEED_INTEGR_MAX_GAP_MS ||
+          kmh - lastSpeedKmh_ > 5 + static_cast<int32_t>(gap / 20U)) return false;
+    }
     if (!hasMaxV_ || kmh > maxV_) maxV_ = kmh;
     hasMaxV_ = true;
     if (hasSpeedSample_) {
@@ -577,8 +639,9 @@ class MibBridge {
     lastSpeedKmh_ = kmh;
     lastSpeedSampleMs_ = nowMs;
     hasSpeedSample_ = true;
-    // In single-query mode speed precedes fuel. Do not reuse the previous
-    // fuel reading while waiting for the next one.
+    // A rejected point must not refresh the display, peak or integrator.
+    setSample(SIG_SPD, kmh, nowMs);
+    return true;
   }
 
   void updateFuelRate(double lph, uint32_t nowMs) {
@@ -599,9 +662,10 @@ class MibBridge {
     hasFuelSample_ = true;
   }
 
-  void updateMotion(int32_t kmh, double lph, uint32_t nowMs) {
-    updateSpeed(kmh, nowMs);
+  bool updateMotion(int32_t kmh, double lph, uint32_t nowMs) {
+    if (!updateSpeed(kmh, nowMs)) return false;
     updateFuelRate(lph, nowMs);
+    return true;
   }
 
   // Expire stale sensors without refreshing seenMs.
@@ -638,9 +702,15 @@ class MibBridge {
     return (n > 0 && static_cast<size_t>(n) < cap) ? static_cast<size_t>(n) : 0;
   }
 
+  // Retain 204C for history, trip integration and all non-HIGHWAY pages.
+  void setMotionFuel(int32_t rawDlph, int32_t estimateDlph, uint32_t nowMs) {
+    setSample(SIG_FUEL, rawDlph, nowMs);
+    highwayDlph_ = estimateDlph;
+  }
+
   // Build CMD1 packet if there are fresh samples, invalidations, or a 2s keyframe is due.
   // Returns length written to buf, or 0 if nothing to send.
-  size_t buildCmd1(uint32_t nowMs, char* buf, size_t cap) {
+  size_t buildCmd1(uint32_t nowMs, char* buf, size_t cap, bool highway = false) {
     expireStale(nowMs);
 
     bool anyFresh = false;
@@ -674,14 +744,20 @@ class MibBridge {
 
     int fieldsAdded = 0;
     for (int i = 0; i < SIG_COUNT; ++i) {
+      // Keep the two optional fields atomic. Defer them to the next packet
+      // if this keyframe would exceed the receiver's 512-byte buffer.
+      if (i==SIG_LEVEL && cap-pos<36) break;
+      if (i>=SIG_CLUTCH && cap-pos<20) break;
+      const int32_t wireValue = highway && i==SIG_FUEL && highwayDlph_>=0
+          ? highwayDlph_ : ch_[i].value;
       if (ch_[i].fresh) {
         uint32_t ageMs = nowMs - ch_[i].seenMs;
         if (ageMs > 0) {
           appendFmt(buf, cap, pos, " %s=%ld@%lu", SIGNAL_SPECS[i].key,
-                    static_cast<long>(ch_[i].value), static_cast<unsigned long>(ageMs));
+                    static_cast<long>(wireValue), static_cast<unsigned long>(ageMs));
         } else {
           appendFmt(buf, cap, pos, " %s=%ld", SIGNAL_SPECS[i].key,
-                    static_cast<long>(ch_[i].value));
+                    static_cast<long>(wireValue));
         }
         ch_[i].fresh = false;
         ch_[i].invalidated = false;
@@ -689,7 +765,7 @@ class MibBridge {
       } else if (needFull && ch_[i].active) {
         uint32_t ageMs = nowMs - ch_[i].seenMs;
         appendFmt(buf, cap, pos, " %s=%ld@%lu", SIGNAL_SPECS[i].key,
-                  static_cast<long>(ch_[i].value), static_cast<unsigned long>(ageMs));
+                  static_cast<long>(wireValue), static_cast<unsigned long>(ageMs));
         fieldsAdded++;
       } else if (ch_[i].invalidated) {
         appendFmt(buf, cap, pos, " %s=-", SIGNAL_SPECS[i].key);
@@ -700,6 +776,14 @@ class MibBridge {
 
     if (fieldsAdded == 0) return 0;
     return pos;
+  }
+
+  // Single queries can produce a new speed before fuel for that interval.
+  // Wait briefly for the pair, but keep reporting distance if fuel drops out.
+  bool tripReportDue(uint32_t nowMs, uint32_t lastReportMs) const {
+    const uint32_t elapsed = nowMs - lastReportMs;
+    const bool waiting = paired_ && hasSpeedSample_ && lastSpeedSampleMs_ != pairMs_;
+    return elapsed >= (waiting ? 4000U : 1500U);
   }
 
   // Build TRIP1 packet when tripTime >= 1s. Returns 0 if not ready yet.
@@ -754,6 +838,7 @@ class MibBridge {
   }
 
   void resetLiveSignals() {
+    highwayDlph_ = -1;
     for (int i = 0; i < SIG_COUNT; ++i) {
       ch_[i] = Channel{};
     }
@@ -780,6 +865,7 @@ class MibBridge {
     return true;
   }
 
+  int32_t highwayDlph_ = -1;
   Channel ch_[SIG_COUNT];
   int64_t wireSid_ = WIRE_SID_BASE;
   int32_t tripId_ = TRIP_ID_BASE;

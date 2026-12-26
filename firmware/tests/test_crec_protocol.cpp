@@ -88,9 +88,9 @@ static void testIsoTpHexParser() {
   assert(decodeFuelClph("62204C0065", clph));
   assert(clph == 101);
 
-  // Calibrated TCU 1021: 0x005C = 92 C
+  // Block 02 transmission fluid temperature: 0x84 - 40 = 92 C.
   int32_t gbx = 0;
-  assert(decodeUdsTcuOilTempC("621021005C", gbx) && gbx == 92);
+  assert(decodeUdsTcuOilTempC("62210484", gbx) && gbx == 92);
 
   // Calibrated Sportdiff 2B03/2B04: 0x42 = 66 -> 26 C, 0x43 = 67 -> 27 C
   int32_t d1 = 0, d2 = 0;
@@ -361,13 +361,19 @@ static void testPortalPassword() {
 
 static void testTcuModuleTemperature() {
   int32_t v=0;
-  assert(decodeUdsTcuModuleTempC("62210478",v) && v==80);
-  assert(decodeUdsTcuModuleTempC("62 21 04 81",v) && v==89);
-  assert(decodeUdsTcuModuleTempC("62210482",v) && v==90);
-  assert(!decodeUdsTcuModuleTempC("621021005C",v));
-  assert(!decodeUdsTcuModuleTempC("622104",v));
-  assert(!decodeUdsTcuModuleTempC("6221048200",v));
-  assert(!decodeUdsTcuModuleTempC("7F2231",v));
+  assert(!std::strcmp(ATF_QUERY,"222104") && !std::strcmp(TCU_TEMP_QUERY,"220301"));
+  assert(decodeUdsTcuOilTempC("6221047D",v) && v==85);
+  assert(decodeUdsTcuModuleTempC("6203017D",v) && v==85);
+  assert(decodeUdsTcuOilTempC("62 21 04 7F",v) && v==87);
+  assert(decodeUdsTcuModuleTempC("62 03 01 81",v) && v==89);
+  assert(decodeUdsTcuOilTempC("6221041E",v) && v==-10);
+  assert(decodeUdsTcuModuleTempC("62030128",v) && v==0);
+  assert(!decodeUdsTcuOilTempC("6203017D",v));
+  assert(!decodeUdsTcuModuleTempC("6221047D",v));
+  for (auto raw: {"621021005B","622104","6221047D00","620301","6203017D00","7F2231","NO DATA"}) {
+    assert(!decodeUdsTcuOilTempC(raw,v));
+    assert(!decodeUdsTcuModuleTempC(raw,v));
+  }
   MibBridge b;
   char pkt[512];
   b.begin(WIRE_SID_BASE+1, TRIP_ID_BASE+1, "1.3.8-esp32c3");
@@ -424,6 +430,129 @@ static void testLambda() {
   b.invalidateLambda();
   assert(b.buildCmd1(5001,pkt,sizeof(pkt)) && std::strstr(pkt," lam=-"));
   std::puts("testLambda: OK");
+}
+
+static void testBellowsMonitor() {
+  BellowsMonitor monitor;
+  const uint8_t spread[]={45,89,70,42}, low[]={30,70,50,20}, mid[]={34,69,60,31}, clear[]={35,69,65,35};
+  const uint8_t other[]={68,24,28,60}, empty[]={0,0,0,0};
+  assert(monitor.update(spread,100)==INT32_MIN);
+  assert(monitor.update(spread,20100)==INT32_MIN);
+  assert(monitor.update(low,40100)==INT32_MIN);
+  assert(monitor.update(low,60099)==INT32_MIN);
+  assert(monitor.update(low,60100)==9);
+  assert(monitor.update(mid,80100)==9);
+  assert(monitor.update(clear,100100)==INT32_MIN);
+  assert(monitor.update(low,120100)==INT32_MIN);
+  assert(monitor.update(other,140100)==INT32_MIN);
+  assert(monitor.update(other,160100)==6);
+  assert(monitor.update(nullptr,180100)==INT32_MIN);
+  assert(monitor.update(other,200100)==INT32_MIN);
+  assert(monitor.update(other,245101)==INT32_MIN);
+  assert(monitor.update(empty,265101)==INT32_MIN);
+  assert(monitor.update(low,UINT32_MAX-9000)==INT32_MIN);
+  assert(monitor.update(low,11000)==9);
+  MibBridge bridge;
+  bridge.begin(WIRE_SID_BASE,TRIP_ID_BASE,"1.3.20-esp32c3");
+  char buf[512];
+  for (int i=0;i<SIG_COUNT;i++) bridge.setSample(static_cast<SignalIdx>(i),-3277,1000);
+  bridge.setSample(SIG_CLUTCH,1,1000);
+  bridge.setSample(SIG_LEVEL,4,1000);
+  bridge.setSample(SIG_LEVEL_MAX,5,1000);
+  bridge.setSample(SIG_AIR_LOW,15,1000);
+  assert(bridge.buildCmd1(3100,buf,sizeof(buf))<sizeof(buf)-1);
+  if (!std::strstr(buf," airlow=15@2100")) {
+    assert(bridge.buildCmd1(3101,buf,sizeof(buf)) && std::strstr(buf," airlow=15@2101"));
+  }
+  assert(bridge.buildCmd1(46001,buf,sizeof(buf)) && std::strstr(buf," airlow=-"));
+  std::puts("testBellowsMonitor: OK");
+}
+
+static void testClutchGroup() {
+  assert(!std::strcmp(motionQuery(MotionGroup::Clutch),"22F40C202AF423F40D204C46E3"));
+  MotionSample m={};
+  const char* group="017\r0:62F40C0AF220\r1:2A0147F4230276\r2:F40D00204C0071\r3:46E301AAAAAAAA";
+  assert(parseMotion(group,m,MotionGroup::Clutch) && m.clutch==1 && m.injectionRaw==-1);
+  assert(m.rpm==701 && m.speed==0 && m.fuelClph==113);
+  assert(!parseMotion(group,m,MotionGroup::Highway));
+  assert(!parseMotion(group,m));
+  assert(!parseMotion("62F40C0AF2202A0147F4230276F40D00204C007146E30100",m,MotionGroup::Clutch));
+  assert(!parseMotion("62F40C0AF2202A0147F4230276F40D00204C007146E201",m,MotionGroup::Clutch));
+  MibBridge bridge;
+  bridge.begin(100,101,"test");
+  char buf[512];
+  for (int i : {0,2,1,3,0,255}) {
+    char sample[80];
+    std::snprintf(sample,sizeof(sample),"62F40C0AF2202A0147F4230276F40D00204C007146E3%02X",i);
+    assert(parseMotion(sample,m,MotionGroup::Clutch));
+    assert(m.clutch==(i<=1?i:INT32_MIN));
+    bridge.setOptional(SIG_CLUTCH,m.clutch,1000);
+    assert(bridge.buildCmd1(1000,buf,sizeof(buf)));
+    assert(std::strstr(buf,i==0?" clutch=0":i==1?" clutch=1":" clutch=-"));
+  }
+  bridge.setOptional(SIG_CLUTCH,1,2000);
+  assert(bridge.buildCmd1(5001,buf,sizeof(buf)) && std::strstr(buf," clutch=-"));
+  std::puts("testClutchGroup: OK");
+}
+
+static void testLevelGroup() {
+  MibBridge b;
+  b.begin(101,1,"test");
+  char packet[512];
+  assert(publishAirGroup(b,"010\r0:622BAE562B84\r1:4B2B94042B8ECD\r2:2B90CD00000000",100));
+  assert(b.buildCmd1(100,packet,sizeof(packet)));
+  assert(std::strstr(packet," lvl=5") && std::strstr(packet," lvlmax=5"));
+  assert(std::strstr(packet," airp=69") && std::strstr(packet," airt=25"));
+  assert(rideLevel(1,179,178)==1 && rideLevel(2,182,186)==2);
+  assert(rideLevel(3,200,200)==4 && rideLevel(4,205,205)==5);
+  assert(rideLevel(3,179,178)==INT32_MIN && rideLevel(4,186,186)==INT32_MIN);
+  assert(rideLevel(2,186,200)==INT32_MIN && rideLevel(0,0,0)==INT32_MIN);
+  assert(!publishAirGroup(b,"622BAE562B844B2B94042B8ECD2B91CD",101));
+  assert(publishAirGroup(b,"622BAE822B844E2B94022B8EB62B90BA",200));
+  assert(b.buildCmd1(200,packet,sizeof(packet)) && std::strstr(packet," lvl=2"));
+  assert(publishAirGroup(b,"622BAE822B844E2B94042B8EB62B90BA",300));
+  assert(b.buildCmd1(300,packet,sizeof(packet)) && std::strstr(packet," lvl=-"));
+  uint8_t values[4]={};
+  assert(parseBellows("00D\r0:622BB0452BB1\r1:452BB23E2BB33E",values));
+  assert(values[0]==69 && values[1]==69 && values[2]==62 && values[3]==62);
+  assert(!parseBellows("622BB0452BB1452BB23E2BB3FF",values));
+  assert(!parseBellows("622BB0452BB1452BB23E",values));
+  std::puts("testLevelGroup: OK");
+}
+
+static void testHighwayFuelEstimate() {
+  MotionSample m = {};
+  const char* group="018\r0:62F40C25D820\r1:2A0147F4230276\r2:F40D33204C01EC\r3:2097003EAAAAAA";
+  assert(parseMotion(group,m,MotionGroup::Highway));
+  assert(m.rpm==2422 && m.speed==51 && m.injectionRaw==62 && m.fuelClph==492);
+  assert(highwayEstimate(m)==330);
+  assert(!parseMotion(group,m,MotionGroup::Base));
+  assert(!parseMotion("62F40C25D8202A0147F4230276F40D33204C01EC2032003E",m,MotionGroup::Highway));
+  assert(!parseMotion("62F40C25D8202A0147F4230276F40D33204C01EC209700",m,MotionGroup::Highway));
+  for (int bad: {-1,0,151,65535}) {
+    m.injectionRaw=bad;
+    assert(highwayEstimate(m)==-1);
+  }
+  m.injectionRaw=62;
+  m.speed=5;
+  assert(highwayEstimate(m)==-1);
+  m.speed=6;
+  assert(highwayEstimate(m)==330);
+  MibBridge b;
+  b.begin(100,101,"test");
+  char packet[512];
+  b.setMotionFuel(49,330,1000);
+  assert(b.buildCmd1(1000,packet,sizeof(packet),true) && std::strstr(packet," fuel=330"));
+  int32_t val;
+  uint32_t age;
+  assert(b.readSample(SIG_FUEL,1000,val,age) && val==49);
+  assert(b.buildCmd1(3000,packet,sizeof(packet),true) && std::strstr(packet," fuel=330@2000"));
+  assert(b.buildCmd1(5000,packet,sizeof(packet)) && std::strstr(packet," fuel=49@4000"));
+  b.setSample(SIG_FUEL,20,5200);
+  assert(b.buildCmd1(5200,packet,sizeof(packet),true) && std::strstr(packet," fuel=20"));
+  b.setMotionFuel(17,-1,5400);
+  assert(b.buildCmd1(5400,packet,sizeof(packet),true) && std::strstr(packet," fuel=17"));
+  std::puts("testHighwayFuelEstimate: OK");
 }
 
 static void testSportUpdates() {
@@ -537,12 +666,279 @@ static void testPairedTrip() {
   std::puts("testPairedTrip: OK");
 }
 
+static void testSportTargets() {
+  SportPoll poll;
+  char cmd[19];
+  poll.primary().command(cmd);
+  assert(!std::strcmp(cmd,"0134"));
+  assert(poll.spare(1)==0x13);
+  poll.record(0x13,"411333",false,10);
+  assert(poll.bankPid==0x38 && poll.spare(10)==0x44);
+  poll.record(0x44,nullptr,true,20);
+  poll.record(0x70,nullptr,true,30);
+  assert(poll.spare(31)==0x38);
+  poll.record(0x38,nullptr,true,40);
+  assert(!poll.spare(60000));
+  SportQuery q=poll.primary();
+  q.command(cmd);
+  assert(!std::strcmp(cmd,"0134384470"));
+  SportValues v;
+  const char* response="41346CCD8000386E148000446CCD700717C017800000000002";
+  assert(decodeSport(response,q,100,v));
+  assert(v.bank1==850 && v.bank2==860 && v.lambdaTarget==850 && v.boostTarget==90);
+  assert(decodeSport("019\r0:41346CCD8000\r1:386E148000446C\r2:CD700717C01780\r3:0000000002AAAA",q,100,v));
+  assert(v.boostTarget==90);
+  assert(!decodeSport("41346CCD8000366E148000446CCD700717C017800000000002",q,100,v));
+  assert(!decodeSport("41346CCD8000386E148000446CCD700717C0178000000000",q,100,v));
+  assert(!decodeSport("41346CCD8000386E148000446CCD700717C017800000000002FF",q,100,v));
+  assert(!decodeSport("41346CCD8000\r41386E148000",q,100,v));
+  assert(decodeSport(response,q,0,v) && v.boostTarget==INT32_MIN && v.lambdaTarget==850);
+  assert(decodeSport("41346CCD80003800008000446CCD700617C017800000000002",q,100,v));
+  assert(v.bank2==INT32_MIN && v.boostTarget==INT32_MIN && v.bank1==850);
+  assert(decodeSport("41346CCD8000386E148000440000700717C017800000000003",q,100,v));
+  assert(v.lambdaTarget==INT32_MIN && v.boostTarget==INT32_MIN);
+  poll.rejectGroup(50);
+  q=poll.primary();
+  q.command(cmd);
+  assert(!std::strcmp(cmd,"22F434F438F444F470"));
+  assert(!decodeSport(response,q,100,v));
+  assert(decodeSport("62F4346CCD8000F4386E148000F4446CCDF4700717C017800000000002",q,100,v));
+  assert(v.bank1==850 && v.bank2==860 && v.lambdaTarget==850 && v.boostTarget==90);
+  assert(!decodeSport("62F4346CCD8000F4386E148000F4446CCD20700717C017800000000002",q,100,v));
+  poll.rejectGroup(50);
+  poll.primary().command(cmd);
+  assert(!std::strcmp(cmd,"0134") && poll.spare(1500));
+  poll.checkRecovery(60049);
+  assert(!poll.grouped);
+  poll.checkRecovery(60050);
+  assert(poll.grouped && !poll.useUds);
+  poll.acceptGroup();
+  poll.rejectGroup(61000);
+  assert(poll.grouped && !poll.useUds);
+  poll.acceptGroup();
+  poll.rejectGroup(62000);
+  assert(poll.grouped && !poll.useUds);
+  poll.rejectGroup(63000);
+  assert(poll.grouped && poll.useUds);
+  poll.rejectGroup(0xFFFFFF00U);
+  poll.checkRecovery(59743U);
+  assert(!poll.grouped);
+  poll.checkRecovery(59744U);
+  assert(poll.grouped && !poll.useUds);
+  SportPoll alt;
+  alt.record(0x13,"NO DATA",false,0);
+  assert(alt.optionalPid(0)==0x1D);
+  alt.record(0x1D,"411D0F",false,1);
+  assert(alt.bankPid==0x36);
+  SportQuery sensor;
+  sensor.add(alt.bankPid);
+  assert(!decodeSport("41386E148000",sensor,100,v));
+  assert(decodeSport("41366E148000",sensor,100,v) && v.bank2==860);
+  SportPoll oneBank;
+  oneBank.record(0x13,"411303",false,10);
+  assert(oneBank.mapped && !oneBank.bankPid);
+  MibBridge b;
+  b.begin(WIRE_SID_BASE,TRIP_ID_BASE,"demo");
+  b.setSample(SIG_LAMBDA,850,1234);
+  b.setSample(SIG_LAMBDA2,860,1234);
+  b.setSample(SIG_BOOST_REQ,90,1234);
+  b.setSample(SIG_LAMBDA_REQ,850,1234);
+  char frame[512];
+  assert(b.buildCmd1(1234,frame,sizeof(frame)) && std::strstr(frame," lam2=860 lreq=850 breq=90"));
+  assert(b.buildCmd1(4235,frame,sizeof(frame)) && std::strstr(frame," lam2=- lreq=- breq=-"));
+  b.setSample(SIG_LAMBDA2,860,4500);
+  b.setSample(SIG_BOOST_REQ,90,4500);
+  b.clearSport();
+  assert(b.buildCmd1(4501,frame,sizeof(frame)) && std::strstr(frame," lam2=- breq=-"));
+  std::puts("testSportTargets: OK");
+}
+
+static void testFallbackAndPressure() {
+  float kpa = 0;
+  assert(decodeUdsMapKpa("009\r0:62202A019920\r1:2903ECAAAAAAAA",kpa));
+  assert(std::fabs(kpa-40.9f)<0.001f);
+  assert(!decodeUdsMapKpa("62202A0199203003EC",kpa));
+  assert(decodeMode01Baro("41 33 64",kpa) && kpa==100);
+  assert(!decodeMode01Baro("413300",kpa));
+  assert(!decodeMode01Baro("4133FF",kpa));
+  assert(!decodeMode01Baro("41336400",kpa));
+  assert(!decodeMode01Baro("413364\r413365",kpa));
+  assert(!isAtOkReply("NO DATA\rOK"));
+  assert(!isAtOkReply("OK\rSTOPPED"));
+  assert(!isAtOkReply("OK\rOK"));
+  assert(!isAtOkReply("410C0C80\rOK"));
+  assert(isAtOkReply("ATSH 7E0\rOK\r>","ATSH 7E0"));
+  assert(!isAtOkReply("ATSH 7E1\rOK","ATSH 7E0"));
+  int32_t rpm;
+  assert(!decodeMode01Rpm("410C0C8000",rpm));
+  assert(!decodeMode01Rpm("004\r0:410C0C80\r1:410C0C80",rpm));
+
+  MibBridge b;
+  b.begin(1,2,"demo");
+  b.updateMotion(72,7.2,0);
+  b.updateMotion(72,7.2,2000);
+  assert(b.tripReportDue(2000,0));
+  b.updateSpeed(72,3600);
+  assert(!b.tripReportDue(3600,2000));
+  b.updateFuelRate(7.2,3860);
+  assert(b.tripReportDue(3860,2000));
+  b.updateSpeed(72,4600);
+  assert(!b.tripReportDue(6000,3860));
+  assert(b.tripReportDue(7860,3860));
+  assert(b.tripReportDue(200U,200U-4000U));
+  b.startNewSession();
+  assert(b.tripReportDue(6000,3860));
+
+  SportPoll p;
+  p.record(0x13,"411333",false,100);
+  p.record(0x38,nullptr,true,200);
+  p.record(0x44,nullptr,true,300);
+  assert(!p.spare(500,false)); // no BARO yet
+  assert(p.spare(510,true)==0x70);
+  std::puts("testFallbackAndPressure: OK");
+}
+
+static void testSportStartup() {
+  SportPoll p;
+  p.record(0x13,"411333",false,100);
+  assert(p.initialBanks);
+  SportQuery q=p.bankProbe();
+  char cmd[19];q.command(cmd);
+  assert(!p.initialBanks && !std::strcmp(cmd,"01343844"));
+  SportValues v;
+  assert(decodeSport("41347FE07FFE387F607FF9447ED8",q,99,v));
+  assert(v.bank1==999 && v.bank2==995 && v.lambdaTarget==991);
+  assert(!decodeSport("41347FE07FFE447ED8",q,99,v));
+  p.primary().command(cmd);
+  assert(!std::strcmp(cmd,"0134"));
+  p.record(0x38,nullptr,true,200);
+  p.record(0x44,nullptr,true,200);
+  p.record(0x70,"NO DATA",false,300);
+  assert(!p.noBoostTarget && p.spare(60300)==0x70);
+  p.record(0x70,"41701200",false,61000);
+  assert(!p.noBoostTarget);
+  p.record(0x70,"00C\r0:417012000003\r1:560000035600AA",false,122000);
+  assert(p.noBoostTarget && !p.spare(400000));
+  p.primary().command(cmd);
+  assert(!std::strcmp(cmd,"01343844"));
+  p={};
+  assert(!p.noBoostTarget);
+  p.record(0x13,"411303",false,100);
+  assert(!p.initialBanks);
+  std::puts("testSportStartup: OK");
+}
+
+static void testSpeedSaturation() {
+  MibBridge b;
+  char data[512];
+  b.begin(7,8,"test");
+  assert(!b.updateSpeed(255,0));
+  assert(b.updateMotion(39,3.6,100));
+  assert(b.buildCmd1(100,data,sizeof(data)) && std::strstr(data," spd=39"));
+  assert(!b.updateMotion(255,3.6,550));
+  assert(!b.buildCmd1(550,data,sizeof(data)));
+  assert(b.ageMs(SIG_SPD,550)==450);
+  assert(b.updateMotion(39,3.6,1000));
+  assert(b.updateMotion(39,3.6,2100));
+  assert(b.buildTrip1(data,sizeof(data)));
+  assert(std::strstr(data," dist=22 time=2 fuel=2 vmax=39"));
+  b.startNewSession();
+  assert(!b.updateSpeed(255,2200));
+  assert(b.updateSpeed(250,2300) && b.updateSpeed(255,2450));
+  assert(b.buildCmd1(2450,data,sizeof(data)) && std::strstr(data," spd=255"));
+  assert(b.buildTrip1(data,sizeof(data)) && std::strstr(data," vmax=255"));
+  b.begin(8,9,"test");
+  assert(b.updateSpeed(39,0xFFFFFF20U));
+  assert(!b.updateSpeed(255,250));
+  assert(!b.updateSpeed(-1,270));
+  assert(!b.updateSpeed(256,290));
+  std::puts("testSpeedSaturation: OK");
+}
+
+static void testBeforeVisit() {
+  for (Page page : {BACKGROUND, HIGHWAY, ENGINE, AIR, START}) {
+    // A due correction must not get stuck behind a succession of slow ECUs.
+    assert(beforeVisit(page,true,true,450,1800,UINT32_MAX,500)==BeforeVisit::Knock);
+    uint32_t limit=(page==HIGHWAY || page==AIR) ? 300U : 400U;
+    assert(beforeVisit(page,true,false,limit,0,UINT32_MAX,800)==BeforeVisit::Motion);
+    assert(beforeVisit(page,true,false,limit-1,420,UINT32_MAX,900)==BeforeVisit::Visit);
+    // Missing correction with retry pending, stale engine data, or no visit.
+    assert(beforeVisit(page,true,false,0,UINT32_MAX,0,300)==BeforeVisit::Visit);
+    assert(beforeVisit(page,true,true,200,2600,0,5100)==BeforeVisit::None);
+    assert(beforeVisit(page,false,true,300,2000,0,200)==BeforeVisit::None);
+  }
+  assert(beforeVisit(SPORT,false,true,600,1400,950,500)==BeforeVisit::Knock);
+  assert(beforeVisit(SPORT,false,false,600,0,950,500)==BeforeVisit::Motion);
+  assert(beforeVisit(SPORT,false,false,0,350,950,500)==BeforeVisit::Lambda);
+  assert(beforeVisit(SPORT,false,false,330,680,0,500)==BeforeVisit::Visit);
+  assert(beforeVisit(SPORT,false,false,330,680,UINT32_MAX,500)==BeforeVisit::None);
+  std::puts("testBeforeVisit: OK");
+}
+
+static void testHeaderRestore() {
+  for (int scenario=0; scenario<5; ++scenario) {
+    HeaderRestore restore;
+    uint32_t now=UINT32_MAX-300;
+    auto clock=[&]() { return now; };
+    const char* commands[]={"ATFCSM 0", "ATSH 7E0", "ATCRA 7E8"};
+    int step=0;
+    auto ok=[&](const char* command, uint32_t budget) {
+      assert(step<3 && !std::strcmp(command,commands[step]));
+      assert(budget>=250 && budget<=500);
+      ++step;
+      now+=200;
+      return true;
+    };
+    // At 600 ms the third command cannot start. A rejected second
+    // command has no reusable state even though the first succeeded.
+    bool result=restore.run(true,7,now+600,clock,[&](const char* cmd,uint32_t budget) {
+      return ok(cmd,budget) && !(scenario==1 && step==2);
+    });
+    assert(!result && step==2);
+    if (scenario==2) now+=1000;
+    if (scenario==3) restore={};
+    if (scenario!=0) step=0;
+    assert(restore.run(true,scenario==4 ? 8 : 7,now+2400,clock,ok));
+    assert(step==3);
+    step=1;
+    assert(restore.run(false,7,now+2400,clock,ok));
+    assert(step==3);
+  }
+  std::puts("testHeaderRestore: OK");
+}
+
+static void testVisibleDeadlines() {
+  assert(PROFILES[HIGHWAY].fast==400 && PROFILES[AIR].fast==400);
+  assert(PROFILES[ENGINE].gearbox==6500 && PROFILES[START].gearbox==5500);
+  // A page change should retain an earlier poll and never cancel a missing sensor's retry.
+  assert(visibleDeadline(10000,0,UINT32_MAX,6500)==0);
+  assert(visibleDeadline(10000,9000,500,6500)==9000);
+  assert(visibleDeadline(10000,13500,2000,6500)==13500);
+  assert(visibleDeadline(10000,19500,2000,6500)==14500);
+  assert(visibleDeadline(10000,19500,6500,6500)==0);
+  assert(visibleDeadline(10000,13000,UINT32_MAX,6500)==13000);
+  assert(visibleDeadline(UINT32_MAX-499,3000,5000,6500)==1000);
+  assert(visibleDeadline(10,UINT32_MAX-9,500,6500)==UINT32_MAX-9);
+  std::puts("testVisibleDeadlines: OK");
+}
+
 int main() {
+  testHeaderRestore();
+  testVisibleDeadlines();
+  testBeforeVisit();
+  testSpeedSaturation();
+  testSportStartup();
+  testFallbackAndPressure();
+  testSportTargets();
   testAuditReadings();
   testPairedTrip();
   testTcuModuleTemperature();
   testCylinderFrames();
   testLambda();
+  testHighwayFuelEstimate();
+  testLevelGroup();
+  testBellowsMonitor();
+  testClutchGroup();
   testSportUpdates();
   testAtReplyValidation();
   testIsoTpHexParser();
