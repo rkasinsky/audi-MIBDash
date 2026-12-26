@@ -64,7 +64,7 @@
 #include "portal_status.h"
 #include "portal_page.h"
 
-static constexpr const char* FW_VERSION = "1.3.20-esp32c3";
+static constexpr const char* FW_VERSION = "1.3.21-esp32c3";
 
 // ESP32-C3 Super Mini pins
 static constexpr int PIN_LED = 8;   // On-board blue LED (active LOW)
@@ -176,6 +176,10 @@ static bool gHighwayGroup=true;
 static bool gClutchGroup=true;
 static crec::BellowsMonitor gBellowsMonitor;
 static bool gAirGroup=true;
+static bool gDiffGroup=true;
+#ifndef CREC_DISABLE_HISTORY
+static bool gDriveGroup=true;
+#endif
 static uint32_t gBellowsLast=0;
 static bool gBellowsValid=false;
 static uint8_t gBellows[4]={};
@@ -305,6 +309,11 @@ static void resetPollTimers() {
   gClutchGroup=true;
   gBellowsMonitor={};
   gAirGroup=true;
+  gDiffGroup=true;
+#ifndef CREC_DISABLE_HISTORY
+  gDriveGroup=true;
+  gDriveLog.clear();
+#endif
   gBellowsLast=0;
   gBellowsValid=false;
   gLastWasMotion=gFallback=false;
@@ -828,9 +837,9 @@ static bool exchangeBounded(const char* cmd, char* replyOut, size_t replyCap, ui
 }
 
 static bool selectUdsHeader(const char* tx, const char* rx, bool& usedFc, uint32_t gen,
-                            uint32_t deadlineMs) {
+                            uint32_t deadlineMs, bool singleFrame) {
   char cmd[32];
-  usedFc = !(tx[0] == '7' && (tx[1] == 'E' || tx[1] == 'e'));
+  usedFc = !singleFrame && !(tx[0] == '7' && (tx[1] == 'E' || tx[1] == 'e'));
   auto stepOk = [&](const char* c) {
     uint32_t w = crec::remainingBudgetMs(millis(), deadlineMs, RESTORE_RESERVE_MS, 500U);
     return exchangeAtOk(c, gen, w);
@@ -1169,7 +1178,23 @@ static void pollTcuModuleTemp(uint32_t gen, uint32_t deadlineMs) {
 static void pollDriveLog(uint32_t gen, uint32_t deadlineMs) {
   gDriveLog.clear();
   const uint32_t start = millis();
-  if (!gLogQueue || crec::remainingBudgetMs(start,deadlineMs,RESTORE_RESERVE_MS,900U)<750U) return;
+  if (!gLogQueue || !isBleGenLive(gen)) return;
+  if (gDriveGroup) {
+    const uint32_t wait=crec::remainingBudgetMs(start,deadlineMs,RESTORE_RESERVE_MS,500U);
+    if (wait<350U) return;
+    char raw[96]={};
+    if (exchangeCmd(crec::DRIVE_QUERY,raw,sizeof(raw),gen,wait) && isBleGenLive(gen) &&
+        gDriveLog.captureGroup(raw,gen,start,millis())) {
+      if (traceActive()) Serial.printf("[DRIVE] selector/profile/program=%03X\n",
+                                      unsigned(gDriveLog.word & 0xFFFU));
+    } else if (isBleGenLive(gen)) {
+      // No burst of retries. This is an optional log observation, not ATF.
+      gDriveGroup=false;
+      if (traceActive()) Serial.println("[DRIVE] group failed, using singles next visit");
+    }
+    return;
+  }
+  if (crec::remainingBudgetMs(start,deadlineMs,RESTORE_RESERVE_MS,900U)<750U) return;
   const char* cmds[]={"22210E","221035","22103B"};
   char replies[3][64] = {};
   for (unsigned i=0;i<3;++i) {
@@ -1196,7 +1221,11 @@ static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile
     if (which == 0 && pollDue(POLL_TCU, nowMs)) {
       gSlowRoundRobin = 1;
       bool fc = false;
-      if (selectUdsHeader("7E1", "7E9", fc, gen, deadlineMs)) {
+      // A missed visit can otherwise leave ATF stale for another full
+      // backoff. Shorten only the late retry, never the healthy interval.
+      const uint32_t age = gBridge.ageMs(crec::SIG_GBX,nowMs);
+      const uint32_t retryMs = profile && age!=UINT32_MAX && age>=13000U ? 1500U : 4000U;
+      if (selectUdsHeader("7E1", "7E9", fc, gen, deadlineMs, false)) {
         int32_t gbx = 0;
         if (canContinueTick(gen, deadlineMs) &&
             exchangeBounded(crec::ATF_QUERY, reply, sizeof(reply), gen, deadlineMs) &&
@@ -1210,25 +1239,36 @@ static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile
           if (profile) pollDriveLog(gen, deadlineMs);
 #endif
         } else {
-          schedulePoll(POLL_TCU, millis(), 4000U);
+          schedulePoll(POLL_TCU, millis(), retryMs);
         }
         if (isBleGenLive(gen) && !restoreObdHeader(fc, gen, deadlineMs)) gNeedObdReset = true;
       } else {
         gNeedObdReset = true;
-        schedulePoll(POLL_TCU, millis(), 4000U);
+        schedulePoll(POLL_TCU, millis(), retryMs);
       }
       break;
     } else if (which == 1 && pollDue(POLL_DIFF, nowMs)) {
       gSlowRoundRobin = 2;
       bool fc = false;
-      if (selectUdsHeader("71D", "787", fc, gen, deadlineMs)) {
+      const bool grouped = profile && gDiffGroup;
+      if (selectUdsHeader("71D", "787", fc, gen, deadlineMs, grouped)) {
         bool ok1 = false, ok2 = false;
         int32_t t1 = -100, t2 = -100;
-        if (canContinueTick(gen, deadlineMs) &&
+        if (grouped && canContinueTick(gen, deadlineMs)) {
+          uint32_t wait=crec::remainingBudgetMs(millis(),deadlineMs,RESTORE_RESERVE_MS,500U);
+          ok1=exchangeCmd(crec::DIFF_QUERY,reply,sizeof(reply),gen,wait) &&
+              isBleGenLive(gen) && crec::decodeDiffGroup(reply,t1);
+          if (!ok1) {
+            gDiffGroup=false;
+            if (traceActive()) Serial.println("[DIFF] group failed, using single requests");
+          }
+        }
+        const bool singles = !ok1;
+        if (singles && canContinueTick(gen, deadlineMs) &&
             exchangeBounded("222B03", reply, sizeof(reply), gen, deadlineMs)) {
           ok1 = crec::decodeUdsSportdiffSensor(reply, "622B03", t1);
         }
-        if (canContinueTick(gen, deadlineMs) &&
+        if (singles && canContinueTick(gen, deadlineMs) &&
             exchangeBounded("222B04", reply, sizeof(reply), gen, deadlineMs)) {
           ok2 = crec::decodeUdsSportdiffSensor(reply, "622B04", t2);
         }
@@ -1249,11 +1289,17 @@ static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile
     } else if (which == 2 && pollDue(POLL_AIR, nowMs)) {
       gSlowRoundRobin = 0;
       bool fc = false;
-      if (selectUdsHeader("755", "7BF", fc, gen, deadlineMs)) {
+      if (selectUdsHeader("755", "7BF", fc, gen, deadlineMs, false)) {
         bool gotAny = false;
         if (profile && gAirGroup && canContinueTick(gen,deadlineMs)) {
+          crec::RideSample ride{};
           gotAny=exchangeBounded(crec::AIR_QUERY,reply,sizeof(reply),gen,deadlineMs) &&
-                 isBleGenLive(gen) && crec::publishAirGroup(gBridge,reply,millis());
+                 isBleGenLive(gen) && crec::publishAirGroup(gBridge,reply,millis(),&ride);
+          if (gotAny && traceActive()) {
+            Serial.printf("[LEVEL] ms=%lu selection=%u front=%u rear=%u level=%ld\n",
+                (unsigned long)millis(), unsigned(ride.selection), unsigned(ride.front),
+                unsigned(ride.rear), (long)(ride.level==INT32_MIN ? -1 : ride.level));
+          }
           if (!gotAny) {
             gAirGroup=false;
             gBridge.setOptional(crec::SIG_LEVEL,INT32_MIN,millis());
@@ -1447,9 +1493,15 @@ static bool groupTick(uint32_t gen) {
   const bool fresh = motionAge < 700U && (!sport || (lambdaAge < 780U && knockAge < 1400U));
   // Late gearbox reads get the next visit before their 22 s TTL.
   const bool gearboxFirst = auxDue && pollDue(POLL_TCU,start) && motionAge<600U
-      && gbxAge>=18000U && (sport || gbxAge!=UINT32_MAX);
+      && gbxAge>=16000U && (sport || gbxAge!=UINT32_MAX);
+  // Give HIGHWAY a chance to refresh LVL before the MMI expires it at
+  // 15 s. Do not preempt the ATF deadline or reorder first acquisitions.
+  const uint32_t airAge=gBridge.ageMs(crec::SIG_AIRP,start);
+  const bool airFirst = auxDue && page==crec::HIGHWAY && gAirGroup && pollDue(POLL_AIR,start)
+      && motionAge<350U && airAge!=UINT32_MAX && airAge>=12000U;
   if (gearboxFirst) gSlowRoundRobin=0;
-  bool visit = gearboxFirst || (auxiliary && fresh) || (delayed && motionAge<800U);
+  else if (airFirst) gSlowRoundRobin=2;
+  bool visit = gearboxFirst || airFirst || (auxiliary && fresh) || (delayed && motionAge<800U);
 
   // The ATF deadline and the two-second limit take precedence over preparation.
   if (auxDue && !gearboxFirst && !delayed) {

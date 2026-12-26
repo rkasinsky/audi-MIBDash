@@ -14,6 +14,9 @@ static constexpr uint32_t LOG_WINDOW_MS = 420000U;
 static constexpr uint32_t LOG_SEND_MS = 4000U;
 static constexpr size_t LOG_ROWS = LOG_WINDOW_MS / 1000U;
 
+// Already on 7E1/7E9 for the independent ATF reading. History only.
+static constexpr const char* DRIVE_QUERY = "22210E1035103B";
+
 // One measurement per transmission visit. Keep selector / profile / program
 // as three separate nibbles for offline analysis, never in the display packet.
 struct DriveObservation {
@@ -22,6 +25,23 @@ struct DriveObservation {
   uint32_t at = 0;
 
   void clear() { word = 0; }
+  bool accept(uint8_t selector, uint8_t profile, uint8_t program,
+              uint32_t gen, uint32_t start, uint32_t end) {
+    clear();
+    if (end-start>1000U || selector>6 || (selector&1) || profile>2 || program>2)
+      return false;
+    word=0x1000U | (selector<<8) | (profile<<4) | program;
+    generation=gen;
+    at=start;
+    return true;
+  }
+  bool captureGroup(const char* raw, uint32_t gen, uint32_t start, uint32_t end) {
+    clear();
+    uint8_t b[10];
+    if (parseHexBytes(raw,"62210E",b,sizeof(b))!=sizeof(b) ||
+        readU16(b,4)!=0x1035 || readU16(b,7)!=0x103B) return false;
+    return accept(b[3],b[6],b[9],gen,start,end);
+  }
   bool capture(const char* selector, const char* profile, const char* program,
                uint32_t gen, uint32_t start, uint32_t end) {
     clear();
@@ -29,12 +49,8 @@ struct DriveObservation {
     if (end-start > 1000U ||
         parseHexBytes(selector,"62210E",a,sizeof(a)) != 4 ||
         parseHexBytes(profile,"621035",b,sizeof(b)) != 4 ||
-        parseHexBytes(program,"62103B",c,sizeof(c)) != 4 ||
-        a[3]>6 || (a[3]&1) || b[3]>2 || c[3]>2) return false;
-    word = 0x1000U | (a[3]<<8) | (b[3]<<4) | c[3];
-    generation=gen;
-    at=start;
-    return true;
+        parseHexBytes(program,"62103B",c,sizeof(c))!=4) return false;
+    return accept(a[3],b[3],c[3],gen,start,end);
   }
   uint16_t take(uint32_t now, uint32_t gen, bool ble) {
     const uint16_t result = ble && gen==generation && now-at<=2500U ? word : 0;

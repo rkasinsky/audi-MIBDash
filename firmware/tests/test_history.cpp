@@ -207,7 +207,25 @@ static void testServer() {
   assert(connectLocal()<0);
 }
 
+static void testDriveGroup() {
+  DriveObservation d;
+  assert(d.captureGroup("00A\r0:62210E061035\r1:01103B01AAAAAA",2,55,210));
+  assert(d.take(211,2,true)==0x1611 && !d.take(212,2,true));
+  assert(d.captureGroup("62210E00103500103B00",9,UINT32_MAX-150,100));
+  assert(d.take(101,9,true)==0x1000);
+  assert(d.captureGroup("62210E06103502103B00",9,0,100));
+  assert(!d.take(150,8,true));
+  assert(!d.captureGroup("62210E06103502103B00",9,0,1001));
+  for(const char* bad: {"62210E06103500","62210E06103B00103501","62210E03103501103B00",
+        "62210E08103500103B00","62210E061035FF103B00","62210E00103500103B03",
+        "62210E06103500103B0000","NO DATA","7F2231"}) {
+    assert(d.captureGroup("62210E06103500103B00",9,0,100));
+    assert(!d.captureGroup(bad,9,200,300) && !d.take(305,9,true));
+  }
+}
+
 int main() {
+  testDriveGroup();
   testSamples();
   testWrapAndSize();
   testServer();

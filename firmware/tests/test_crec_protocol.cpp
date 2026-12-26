@@ -495,6 +495,20 @@ static void testClutchGroup() {
   std::puts("testClutchGroup: OK");
 }
 
+static void testDifferentialGroup() {
+  int32_t t=123;
+  assert(decodeDiffGroup("622B03412B0442",t) && t==26);
+  assert(decodeDiffGroup("62 2B 03 4A 2B 04 36",t) && t==34);
+  assert(decodeDiffGroup("622B03002B0405",t) && t==-35);
+  for (const char* frame: {"622B0301", "622B03412B044", "622B03412B0342",
+       "622B04422B0341","622B03FF2B0442","622B03412B04FF","622B03412B044200",
+       "NO DATA","7F2231","622B03412B0442\r622B03412B0442"}) {
+    t=123;
+    assert(!decodeDiffGroup(frame,t) && t==123);
+  }
+  std::puts("testDifferentialGroup: OK");
+}
+
 static void testLevelGroup() {
   MibBridge b;
   b.begin(101,1,"test");
@@ -503,6 +517,10 @@ static void testLevelGroup() {
   assert(b.buildCmd1(100,packet,sizeof(packet)));
   assert(std::strstr(packet," lvl=5") && std::strstr(packet," lvlmax=5"));
   assert(std::strstr(packet," airp=69") && std::strstr(packet," airt=25"));
+  RideSample r{};
+  assert(publishAirGroup(b,"622BAE822B844E2B94042B8EBA2B90BA",150,&r));
+  assert(r.selection==4 && r.front==186 && r.rear==186 && r.level==INT32_MIN);
+  assert(!publishAirGroup(b,"622BAE822B844E2B94042B8EBA2B91BA",160,&r));
   assert(rideLevel(1,179,178)==1 && rideLevel(2,182,186)==2);
   assert(rideLevel(3,200,200)==4 && rideLevel(4,205,205)==5);
   assert(rideLevel(3,179,178)==INT32_MIN && rideLevel(4,186,186)==INT32_MIN);
@@ -908,7 +926,8 @@ static void testHeaderRestore() {
 }
 
 static void testVisibleDeadlines() {
-  assert(PROFILES[HIGHWAY].fast==400 && PROFILES[AIR].fast==400);
+  assert(PROFILES[HIGHWAY].fast==350 && PROFILES[AIR].fast==400);
+  assert(PROFILES[HIGHWAY].gearbox==8000 && PROFILES[HIGHWAY].air==10500);
   assert(PROFILES[ENGINE].gearbox==6500 && PROFILES[START].gearbox==5500);
   // A page change should retain an earlier poll and never cancel a missing sensor's retry.
   assert(visibleDeadline(10000,0,UINT32_MAX,6500)==0);
@@ -937,6 +956,7 @@ int main() {
   testLambda();
   testHighwayFuelEstimate();
   testLevelGroup();
+  testDifferentialGroup();
   testBellowsMonitor();
   testClutchGroup();
   testSportUpdates();

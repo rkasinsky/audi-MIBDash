@@ -56,7 +56,7 @@ struct Profile {
 static constexpr Profile PROFILES[PAGE_COUNT] = {
   {1000, 4000, 1800, 10000, 18000, 20000}, // hidden, MMI reboot, legacy MMI
   { 333, 2600, 1300, 11500, 21000, 22000}, // SPORT
-  { 400, 2700, 1500,  8500, 18000, 12000}, // HIGHWAY
+  { 350, 2700, 1500,  8000, 18000, 10500}, // HIGHWAY
   { 500, 2300, 1400,  6500, 10500, 18000}, // TEMPS
   { 400, 2800,  900,  9000, 18000, 20000}, // STAGE 2
   { 900, 2300, 1700,  5500,  7500, 18000}  // START
@@ -111,9 +111,26 @@ static inline int32_t rideLevel(uint8_t selection, uint8_t front, uint8_t rear) 
   return front>=lo && front<=hi && rear>=lo && rear<=hi ? level : INT32_MIN;
 }
 
+// The two one-byte differential readings fit a single normal-addressed
+// ISO-TP frame (positive SID + two DID/value pairs = 7 bytes).
+static constexpr const char* DIFF_QUERY = "222B032B04";
+static inline bool decodeDiffGroup(const char* reply, int32_t& hotter) {
+  uint8_t b[7];
+  if (parseHexBytes(reply,"622B03",b,sizeof(b))!=sizeof(b) ||
+      readU16(b,4)!=0x2B04 || b[3]==255 || b[6]==255) return false;
+  hotter=static_cast<int32_t>(b[3]>b[6] ? b[3] : b[6])-40;
+  return true;
+}
+
 static constexpr const char* AIR_QUERY = "222BAE2B842B942B8E2B90";
 static constexpr const char* BELLOWS_QUERY = "222BB02BB12BB22BB3";
-static inline bool publishAirGroup(MibBridge& bridge, const char* raw, uint32_t now) {
+struct RideSample {
+  uint8_t selection, front, rear;
+  int32_t level;
+};
+
+static inline bool publishAirGroup(MibBridge& bridge, const char* raw, uint32_t now,
+                                   RideSample* sample=nullptr) {
   uint8_t b[16];
   if (parseHexBytes(raw,"622BAE",b,sizeof(b))!=sizeof(b) ||
       readU16(b,4)!=0x2B84 || readU16(b,7)!=0x2B94 ||
@@ -121,7 +138,9 @@ static inline bool publishAirGroup(MibBridge& bridge, const char* raw, uint32_t 
       b[3]==255 || b[6]==255) return false;
   bridge.setSample(SIG_AIRP,(int32_t(b[3])*4+2)/5,now);
   bridge.setSample(SIG_AIRT,int32_t(b[6])-50,now);
-  bridge.setOptional(SIG_LEVEL,rideLevel(b[9],b[12],b[15]),now);
+  const int32_t level=rideLevel(b[9],b[12],b[15]);
+  bridge.setOptional(SIG_LEVEL,level,now);
+  if (sample) *sample = {b[9],b[12],b[15],level};
   bridge.setSample(SIG_LEVEL_MAX,5,now);
   return true;
 }
