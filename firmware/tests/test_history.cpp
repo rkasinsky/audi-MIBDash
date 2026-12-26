@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <string>
+#include <poll.h>
 
 using namespace crec;
 
@@ -120,12 +121,30 @@ static int connectLocal() {
   return fd;
 }
 
+// connect() can return before a nonblocking accept succeeds on loopback.
+// Pump the server until the peer observes data (or EOF for a rejected peer).
+static void waitForPeer(LogServer& server, History& history, const LogAccess& access,
+                        uint32_t now, int fd) {
+  pollfd peer{fd, POLLIN, 0};
+  for (unsigned i=0;i<500;i++) {
+    server.poll(history,access,now);
+    const int ready=::poll(&peer,1,2);
+    if (ready>0) {
+      assert(peer.revents & (POLLIN|POLLHUP));
+      return;
+    }
+    assert(ready==0 || errno==EINTR);
+  }
+  assert(false && "no loopback response");
+}
+
 static std::string receive(int fd) {
   std::string out;
   char buf[2048];
   for (;;) {
     auto n=recv(fd,buf,sizeof(buf),0);
     if (!n) break;
+    if (n<0 && errno==EINTR) continue;
     assert(n>0);
     out.append(buf,n);
   }
@@ -150,7 +169,7 @@ static void testServer() {
   server.poll(h,denied,now);
   int fd=connectLocal();
   assert(fd>=0);
-  server.poll(h,denied,now);
+  waitForPeer(server,h,denied,now,fd);
   assert(receive(fd).empty());
   // Use loopback for both endpoints in this host-only test.
   LogAccess ok{local,local,now};
@@ -158,11 +177,21 @@ static void testServer() {
   fd=connectLocal();
   assert(fd>=0);
   auto expected=render(h,h.snapshot(now));
-  for (unsigned i=0;i<100;i++) server.poll(h,ok,now+i);
-  assert(receive(fd)==expected);
+  std::string data;
+  for (unsigned i=0;i<200;i++) {
+    waitForPeer(server,h,ok,now,fd);
+    char buf[2048];
+    const auto n=recv(fd,buf,sizeof(buf),0);
+    if (n<0 && errno==EINTR) continue;
+    assert(n>=0);
+    if (!n) break;
+    data.append(buf,n);
+  }
+  assert(data==expected);
+  close(fd);
   fd=connectLocal();
   assert(fd>=0);
-  server.poll(h,ok,now+200);
+  waitForPeer(server,h,ok,now+200,fd);
   server.poll(h,ok,now+200+LOG_SEND_MS);
   auto partial=receive(fd);
   assert(!partial.empty() && partial.find("[END]")==std::string::npos);
@@ -172,7 +201,7 @@ static void testServer() {
   server.poll(h,ok,ok.confirmedAt);
   fd=connectLocal();
   assert(fd>=0);
-  server.poll(h,ok,ok.confirmedAt);
+  waitForPeer(server,h,ok,ok.confirmedAt,fd);
   server.poll(h,{},ok.confirmedAt+10);
   assert(receive(fd).find("[END]")==std::string::npos);
   assert(connectLocal()<0);
