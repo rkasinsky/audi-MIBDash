@@ -70,6 +70,12 @@ To regenerate the five views and an air pressure warning example in `docs/screen
 
 To rebuild the README tour, install FFmpeg and run `./tools/preview/tour.sh` after the simulator tests. The script captures five simulated pages and their transitions, adds illustrated dials and writes both GIFs and a still frame for reduced motion. It uses synthetic data only.
 
+### Offline endurance tests
+
+Run `python3 tools/test-soak.py` to exercise the actual ESP polling functions against synthetic adapter responses. Each profile runs for one virtual hour by default. The test covers counter rollover, page changes, incomplete groups, single-request fallback, slow responses, timeouts and BLE reconnections. Use `--sanitize` with a compiler supporting ASan and UBSan.
+
+After building the simulator, add `--mmi` to feed synthetic CMD1 and TRIP1 packets to disposable copies of the receiver and renderer with a virtual clock. Wi-Fi loss is simulated by dropping packets. For a longer run, use `python3 tools/test-soak.py --hours 24 --mmi`. The default response times and group support are model assumptions. Real-world latency and hardware stability require a vehicle test. No board or network connection is used.
+
 ## ESP32-C3 bridge
 
 The tested board is the Nologo ESP32-C3 Super Mini with 4 MB flash, USB CDC and the `huge_app` partition scheme. Use Arduino CLI with the Espressif board index configured. The build was tested with core 3.3.5.

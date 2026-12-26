@@ -77,7 +77,7 @@ Values are target periods in milliseconds. The fast request groups RPM, manifold
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Background | 0 | 1000 | 4000 | 1800 | 10000 | 18000 | 20000 |
 | SPORT | 1 | 333 | 2600 | 1300 | 11500 | 21000 | 22000 |
-| HIGHWAY | 2 | 400 | 2700 | 1500 | 8500 | 18000 | 12000 |
+| HIGHWAY | 2 | 350 | 2700 | 1500 | 8000 | 18000 | 10500 |
 | TEMPS | 3 | 500 | 2300 | 1400 | 6500 | 10500 | 18000 |
 | STAGE 2 | 4 | 400 | 2800 | 900 | 9000 | 18000 | 20000 |
 | START | 5 | 900 | 2300 | 1700 | 5500 | 7500 | 18000 |
@@ -87,6 +87,12 @@ The engine returns all six timing corrections in one grouped read. The bridge pu
 The tested DL501 controller identifies block 02 DID `2104` as transmission fluid temperature and `0301` as control module temperature in OBDeleven. Each response contains one unsigned byte after the echoed DID. Subtract 40 to obtain °C. Firmware 1.3.16 and later sends the former as `gbx` for warm-up, trip maximum, trend and alerts. On TEMPS it reads `0301` as `tcu` only after a successful fluid read with time left to restore the engine header. An optional failure clears the TCU value and backs off for 30 seconds. The MMI uses the same field names.
 
 Earlier bridge firmware reported `1021` as `gbx` and `2104` as `tcu`. Historical `gbx` values cannot be used as confirmed ATF. Check the labels and scaling for each controller before relying on its readings. See the [DL501 session plan](dl501-session-plan.md).
+
+### Secondary requests in 1.3.21
+
+- The bridge still reads `2104` separately, before any optional history request. With history enabled, it tries `22210E1035103B` in place of three program queries. An incomplete, invalid or timed-out group leaves that observation empty. The next visit resumes single requests for this BLE session.
+- The differential query `222B032B04` expects an exact seven-byte positive response. Both readings must be valid. The short request and response need no custom multi-frame flow control. On rejection, use the remaining budget for the original individual reads, then use the original header setup on following visits. Keep the warmer valid value. Do not use a partial group as a single reply.
+- Group support is re-evaluated after a new connection. These two groups were tested with simulated responses. Confirm them on the actual controllers. Serial `TRACE` includes `[LEVEL]` with the selected level, front and rear raw values and derived segment count. A value of -1 indicates an unconfirmed position. The seven-minute export format stays unchanged.
 
 ### SPORT readings and targets
 
@@ -106,7 +112,7 @@ SPORT samples B1 on a nominal one-second schedule. After learning the oxygen sen
 
 Two consecutive failures of a grouped request trigger a 15-second fallback to individual queries. Count unique sample times when measuring performance. Packet count and display animation rate can both exceed the sensor update rate.
 
-HIGHWAY and STAGE 2 target the same engine group every 400 ms. They also refresh motion before a slow controller visit when the sample is already 300 ms old. Page switches take sample age into account when bringing a controller visit forward. A due module reading can still trigger a transmission visit on entry to TEMPS. The consumption display retains its existing update limit.
+HIGHWAY targets its engine group every 350 ms and STAGE 2 every 400 ms. The transmission takes priority when its reading is at least 16 seconds old. On HIGHWAY a due suspension visit can take the next slot at 12 seconds to limit level expiry. They also refresh motion before a slow controller visit when the sample is already 300 ms old. Page switches take sample age into account when bringing a controller visit forward. A due module reading can still trigger a transmission visit on entry to TEMPS. The consumption display retains its existing update limit.
 
 Returning to the engine involves multiple adapter commands. When the tick runs out of time before a command starts, the bridge can resume at that command in the same BLE session for less than a second. A rejected or timed-out command discards progress. The recovery path must confirm the complete restore before polling resumes.
 
@@ -198,6 +204,16 @@ ESP 1.3.20 sends the optional `airlow` mask in CMD1 to MMI 1.6.2. It uses the ex
 - The [monitor](../firmware/audi_crec_esp32c3/crec_fast.h) checks each corner independently. Two consecutive accepted reports at or below 3.0 bar on the same corner activate an amber advisory. A later value at or above 3.5 bar clears it. A difference between sides alone never activates it. These are experimental project thresholds, without manufacturer validation.
 - Polls are at least 20 seconds apart. If the group fails, a complete zero snapshot arrives, or the last report expires after 45 seconds, the indication clears. Missing data cannot establish that the pressure recovered.
 - `airlow=4` displays `AIR RL LOW` in place of trip distance. Multiple bits identify an axle, two corners, or a general multi-corner warning. A cleared mask is sent as `airlow=-` or omitted from a full snapshot. Other alerts take priority, including reservoir pressure alerts. There is no new DTC query, fault-code display or controller write.
+
+### Reservoir messages in 1.6.4
+
+The receiver keeps the existing project thresholds for the reservoir. Values at or below 10.0 bar remain red, and readings above 10.0 through 11.0 bar remain amber. `TANK LOW!` and `TANK LOW` distinguish this pressure from the four air springs. Critical engine and transmission alerts take priority.
+
+With two consecutive pressure measurements, a rise of at least 0.3 bar while still low shows `TANK RISING`. A drop coinciding with a confirmed rise to 4/5 or 5/5 at rest can show the pressure itself, for example `TANK 6.9 bar`. Neither indication changes the warning colour. Context expires after 20 seconds at most and resets on link loss. A repeated old sample cannot extend it. The display does not determine the cause or replace factory warnings.
+
+### Startup evidence in 1.6.4
+
+Before confirmation can clear failure markers, the app writes one `BOOT1` line to the existing rotating probe log. It records flags and a clock category only. A previous unconfirmed start can also result from an interruption. A missing record cannot establish the cause. Keep logs private.
 
 ## Live values
 

@@ -125,10 +125,10 @@ index 0000000000000000000000000000000000000000..c516d6947681f9aadf084d20025e4be7
 +}
 diff --git a/mmi/sim/tests/BellowsWarningTest.java b/mmi/sim/tests/BellowsWarningTest.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..c063b78f5aa31b324344292a4070baf31771c8bd
+index 0000000000000000000000000000000000000000..e9538d7799ea610c839b5f9609c760fa8d073cc1
 --- /dev/null
 +++ b/mmi/sim/tests/BellowsWarningTest.java
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,49 @@
 +package local.mibdash;
 +
 +import java.lang.reflect.Method;
@@ -161,9 +161,13 @@ index 0000000000000000000000000000000000000000..c063b78f5aa31b324344292a4070baf3
 +            assert warn.invoke(null)==null : bad;
 +        }
 +        send("airlow=4 airp=105");
-+        assert "WARN AIR".equals(warn.invoke(null));
++        assert "AIR RL LOW".equals(warn.invoke(null));
++        send("airlow=-");
++        assert "TANK LOW".equals(warn.invoke(null));
 +        send("airp=97");
-+        assert "AIR LOW!".equals(crit.invoke(null));
++        assert "TANK LOW!".equals(crit.invoke(null));
++        send("gbx=108");
++        assert "GBX HOT!".equals(crit.invoke(null));
 +        send("airp=125 gbx=108");
 +        assert "GBX HOT!".equals(crit.invoke(null));
 +        send("full=1 spd=0 rpm=900");
@@ -242,10 +246,10 @@ index 0000000000000000000000000000000000000000..ff88bb0e0641e94bd240f7693836508f
 +}
 diff --git a/mmi/sim/tests/BootGuardTest.java b/mmi/sim/tests/BootGuardTest.java
 new file mode 100644
-index 0000000000000000000000000000000000000000..7c81acfba4989efc97fc75604852d3f968926439
+index 0000000000000000000000000000000000000000..d50ade7ff257a396c4c6d3ef776d8515718ae37c
 --- /dev/null
 +++ b/mmi/sim/tests/BootGuardTest.java
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,109 @@
 +package local.mibdash;
 +
 +import java.io.File;
@@ -344,6 +348,14 @@ index 0000000000000000000000000000000000000000..7c81acfba4989efc97fc75604852d3f9
 +        assert exists(Probe.BOOT_FLAG);
 +        confirm();
 +        assert !exists(Probe.SHORT_STOP) && !exists(Probe.BOOT_FLAG);
++        String history=Files.readString(new File(Probe.STATUS).toPath());
++        for (String clock:new String[]{"unknown","gap","untrusted","near","rollback"}) {
++            assert history.contains("clock="+clock) : clock;
++        }
++        assert history.contains("BOOT1 starting=1 fail1=1 fail2=1 disabled=0 short=0 clock=gap");
++        assert history.contains("BOOT1 starting=1 fail1=1 fail2=1 disabled=1");
++        assert history.contains("boot: service error before confirmation");
++        assert history.contains("boot: repeated short stop, guard retained");
 +        System.out.println("BOOT OK: gap boundary, unreliable clock, stop callbacks, failure and repeat guard");
 +    }
 +}
@@ -1475,6 +1487,85 @@ index 0000000000000000000000000000000000000000..b291dd180f4e6fc7fee29420963bc9eb
 +        System.out.println("START OK: waiting, cold, moving, warm, press, wheel, wrap, resume");
 +    }
 +}
+diff --git a/mmi/sim/tests/TankTest.java b/mmi/sim/tests/TankTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..61e6acedd01d7bef0f4395cb52942a62843358ee
+--- /dev/null
++++ b/mmi/sim/tests/TankTest.java
+@@ -0,0 +1,73 @@
++package local.mibdash;
++
++import java.lang.reflect.Method;
++
++/** Simulated sample times. No pressure report commands or hardware access. */
++public final class TankTest {
++    private static Method parse, critical, warning;
++    private static int sid=701,seq;
++    private static final long NOW=System.currentTimeMillis()-10L;
++    private static void send(int offset, String fields) throws Exception {
++        parse.invoke(null,"CMD1 src=esp32c3-demo sid="+sid+" n="+(++seq)+" "+fields,
++                     "sim",NOW+offset);
++    }
++    private static void pair(String first,String second) throws Exception {
++        sid++;
++        send(-12000,"full=1 spd=0 rpm=700 "+first);
++        for(int t=-10000;t<0;t+=2000) send(t,"spd=0 rpm=700");
++        send(0,second);
++    }
++    private static String red() throws Exception { return (String)critical.invoke(null); }
++    private static String amber() throws Exception { return (String)warning.invoke(null); }
++
++    public static void main(String[] args) throws Exception {
++        parse=Obd.class.getDeclaredMethod("parseAt",String.class,String.class,long.class);
++        critical=Screen.class.getDeclaredMethod("critReason");
++        warning=Screen.class.getDeclaredMethod("warnReason");
++        parse.setAccessible(true);
++        critical.setAccessible(true);
++        warning.setAccessible(true);
++        String normal="airp=125 lvl=2 lvlmax=5";
++        String raised="airp=69 lvl=5 lvlmax=5";
++        pair(normal,raised+" spd=0");
++        assert "TANK 6.9 bar".equals(red());
++        send(1,"full=1 spd=0 airp=69@1 lvl=5@1 lvlmax=5@1");
++        assert "TANK 6.9 bar".equals(red());
++        send(2,"spd=5");
++        assert "TANK LOW!".equals(red());
++        send(3,"spd=0");
++        assert "TANK LOW!".equals(red());
++        pair(normal,raised+" spd=1");
++        assert "TANK LOW!".equals(red());
++        pair(normal,"airp=69 lvl=2 lvlmax=5");
++        assert "TANK LOW!".equals(red());
++        pair("airp=69","airp=74");
++        assert "TANK RISING".equals(red());
++        send(1,"gbx=108");
++        assert "GBX HOT!".equals(red());
++        pair("airp=99","airp=100");
++        assert "TANK LOW!".equals(red());
++        pair("airp=97","airp=101");
++        assert red()==null && "TANK RISING".equals(amber());
++        pair("airp=110","airp=110");
++        assert red()==null && "TANK LOW".equals(amber());
++        send(1,"airlow=2");
++        assert "AIR FR LOW".equals(amber());
++        pair("airp=104","airp=111");
++        assert red()==null && amber()==null;
++        pair("airp=69","airp=75@12000");
++        assert "TANK LOW!".equals(red());
++        sid++;
++        send(0,"full=1 airp=85 spd=0");
++        assert "TANK LOW!".equals(red());
++        send(1,"disc=1");
++        assert Obd.tankContext()==0 && red()==null;
++        sid++;
++        send(-35000,"airp=69");
++        for(int t=-33000;t<-23000;t+=2000) send(t,"spd=0");
++        send(-23000,"airp=74");
++        for(int t=-21000;t<0;t+=2000) send(t,"spd=0");
++        assert "TANK LOW!".equals(red()) : "expired trend";
++        System.out.println("TANK OK: lift, rising, stale, priority, session changes, red and amber thresholds");
++    }
++}
 diff --git a/mmi/sim/tests/TripHeaderTest.java b/mmi/sim/tests/TripHeaderTest.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..876a534ae100eb27bbd4a4815c30f9ecca0d8239
@@ -2224,7 +2315,7 @@ index 19305e62c7a2c655788799d3a1c2ec2c7e20d220..5fd1c943e54d7435e5cc301459a00780
          failed = true;
          Menu.log(new StringBuffer("navi label: off after an error (").append(where).append("): ").append(String.valueOf(t)).toString());
 diff --git a/mmi/src/local/mibdash/Obd.java b/mmi/src/local/mibdash/Obd.java
-index 1b4a346a30900cea84a72066a325b553f025d46d..287aed085da66d196ee92870cc38b1352ce83366 100644
+index 1b4a346a30900cea84a72066a325b553f025d46d..d0950c285493306ec09ffbc0ba8a5ffe51165d0d 100644
 --- a/mmi/src/local/mibdash/Obd.java
 +++ b/mmi/src/local/mibdash/Obd.java
 @@ -78,14 +78,49 @@ final class Obd implements Runnable {
@@ -2461,7 +2552,7 @@ index 1b4a346a30900cea84a72066a325b553f025d46d..287aed085da66d196ee92870cc38b135
      /* P5: a command to the ESP32 ("DTC READ"), false if it was never heard. */
      static boolean sendToEsp(String cmd) {
          java.net.InetAddress a;
-@@ -386,12 +486,217 @@ final class Obd implements Runnable {
+@@ -386,12 +486,218 @@ final class Obd implements Runnable {
      }
  
      private static int parse(String text, String from) {
@@ -2637,6 +2728,7 @@ index 1b4a346a30900cea84a72066a325b553f025d46d..287aed085da66d196ee92870cc38b135
 +            if (!ownerAlive || sessionReset || isDisc || activeSid != pktSid ||
 +                    (pktSid == Long.MIN_VALUE && pktSeq >= 0 && pktSeq <= 2 && srcSeq > 10)) {
 +                resetAtfHistory();
++                resetTank();
 +            }
 +            if (sessionReset) {
 +                for (int c = 0; c < when.length; c++) {
@@ -2682,7 +2774,7 @@ index 1b4a346a30900cea84a72066a325b553f025d46d..287aed085da66d196ee92870cc38b135
              while (i < len) {
                  while (i < len && text.charAt(i) <= ' ') {
                      i++;
-@@ -410,21 +715,138 @@ final class Obd implements Runnable {
+@@ -410,21 +716,193 @@ final class Obd implements Runnable {
                          }
                          for (int j = 0; j < KEYS.length; j++) {
                              if (KEYS[j].equals(k)) {
@@ -2758,10 +2850,65 @@ index 1b4a346a30900cea84a72066a325b553f025d46d..287aed085da66d196ee92870cc38b135
 +                }
 +            }
 +            rememberAtf(now);
++            rememberTank(now);
              return packets;
          }
      }
  
++    // Context only. A rising reservoir reading is not proof that a fault
++    // has cleared. Thresholds and colours use the latest actual pressure.
++    static final int TANK_RISE=1, TANK_AFTER_LIFT=2;
++    private static int tankValue, tankLevel, tankEvent;
++    private static long tankAt, tankLevelAt;
++
++    private static void resetTank() {
++        tankAt=tankLevelAt=0L;
++        tankEvent=0;
++    }
++
++    private static void rememberTank(long now) {
++        if (!fresh(AIRP,now) || value[AIRP]<0 || value[AIRP]>204) {
++            resetTank();
++            return;
++        }
++        if (tankEvent==TANK_AFTER_LIFT && (!fresh(SPD,now) || value[SPD]!=0)) tankEvent=0;
++        long t=when[AIRP];
++        int p=value[AIRP];
++        // Do not mistake re-sent snapshots or transport jitter for samples.
++        if (tankAt!=0 && t-tankAt<1000L && p==tankValue) return;
++        boolean consecutive=tankAt>0 && t-tankAt>=1000L && t-tankAt<=limitMs(AIRP);
++        boolean paired=when[LEVEL]==t && when[LEVEL_MAX]==t && value[LEVEL_MAX]==5
++                       && value[LEVEL]<=5;
++        tankEvent=0;
++        if (consecutive && p<=110) {
++            if (p-tankValue>=3) {
++                tankEvent=TANK_RISE;
++            } else if (paired && value[LEVEL]>=4 && tankLevelAt>0 && t>tankLevelAt &&
++                       t-tankLevelAt<=90000L && value[LEVEL]>tankLevel &&
++                       p<tankValue && fresh(SPD,now) && value[SPD]==0) {
++                tankEvent=TANK_AFTER_LIFT;
++            }
++        }
++        if (paired) {
++            tankLevel=value[LEVEL];
++            tankLevelAt=t;
++        }
++        tankValue=p;
++        tankAt=t;
++    }
++
++    static int tankContext() {
++        synchronized (L) {
++            long now=System.currentTimeMillis();
++            if (linkDown || now<lastPacketMs || now-lastPacketMs>4500L ||
++                    tankAt==0 || now<tankAt || now-tankAt>20000L ||
++                    !fresh(AIRP,now) || value[AIRP]!=tankValue) return 0;
++            if (tankEvent==TANK_AFTER_LIFT && (!fresh(SPD,now) || value[SPD]!=0 ||
++                    !fresh(LEVEL,now) || value[LEVEL]!=tankLevel)) return 0;
++            return tankEvent;
++        }
++    }
++
 +    /* ATF history lives in the accepted stream, independent of the visible page.
 +     * Guarded by L. At most one point per second, plus room for the 22 s TTL
 +     * either side of the minute boundary. No extra OBD queries or file writes. */
@@ -2826,7 +2973,7 @@ index 1b4a346a30900cea84a72066a325b553f025d46d..287aed085da66d196ee92870cc38b135
      /* "menu=on" from the ESP32: the same as "mibdash.sh menu-on" (a file in
       * /tmp, so it is gone after every MMI restart until the ESP32 asks again). */
      private static void enableMenu(String from) {
-@@ -452,16 +874,134 @@ final class Obd implements Runnable {
+@@ -452,16 +930,134 @@ final class Obd implements Runnable {
          }
      }
  
@@ -2927,11 +3074,11 @@ index 1b4a346a30900cea84a72066a325b553f025d46d..287aed085da66d196ee92870cc38b135
 +            if (activeSource == null || linkDown || lastPacketMs == 0
 +                    || now < lastPacketMs || (now - lastPacketMs) > 4500L) {
 +                return false;
-+            }
-+            if (tripDeviceId != null && tripDeviceId.length() > 0 && !activeSource.equals(tripDeviceId)) {
-+                return false;
              }
 -            return value[which];
++            if (tripDeviceId != null && tripDeviceId.length() > 0 && !activeSource.equals(tripDeviceId)) {
++                return false;
++            }
 +            if (tripSid != Long.MIN_VALUE && activeSid != Long.MIN_VALUE && tripSid != activeSid) {
 +                return false;
 +            }
@@ -2968,7 +3115,7 @@ index 1b4a346a30900cea84a72066a325b553f025d46d..287aed085da66d196ee92870cc38b135
      }
  
 diff --git a/mmi/src/local/mibdash/Probe.java b/mmi/src/local/mibdash/Probe.java
-index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015cbb06046 100644
+index efa23b9e6ee927f42439bc931955a427652cb758..c55380443614fe65b9d2a604a818fe8656f020e1 100644
 --- a/mmi/src/local/mibdash/Probe.java
 +++ b/mmi/src/local/mibdash/Probe.java
 @@ -58,6 +58,10 @@ public final class Probe implements Runnable {
@@ -2982,7 +3129,7 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
  
      /* Guarded by LOCK. */
      private static boolean recording;
-@@ -77,15 +81,87 @@ public final class Probe implements Runnable {
+@@ -77,15 +81,114 @@ public final class Probe implements Runnable {
      /* ---------------------------------------------------------------- start */
  
      public static void bootReached() {
@@ -3002,9 +3149,28 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
 +    private static final long FIRST_VALID_MS = 1577836800000L; // 2020
 +    private static final long LAST_VALID_MS = 4102444800000L; // 2100
 +
++    // The normal confirmation removes these flags. Capture their state
++    // before that happens, even on units with only an uptime clock. One
++    // line per activation in the existing bounded, rotating probe log.
++    private static void bootEvidence(boolean starting, boolean disabled,
++                                     boolean failedOnce, boolean failedTwice,
++                                     boolean shortStop, String clock) {
++        StringBuffer row = new StringBuffer("BOOT1");
++        row.append(" starting=").append(starting ? 1 : 0);
++        row.append(" fail1=").append(failedOnce ? 1 : 0);
++        row.append(" fail2=").append(failedTwice ? 1 : 0);
++        row.append(" disabled=").append(disabled ? 1 : 0);
++        row.append(" short=").append(shortStop ? 1 : 0);
++        row.append(" clock=").append(clock);
++        status(row.toString());
++    }
++
 +    static void beginBoot(long now) {
 +        try {
-+            if (new File(DISABLED).exists() || !new File(BOOT_FLAG).isFile()) return;
++            boolean starting = new File(BOOT_FLAG).isFile();
++            boolean disabled = new File(DISABLED).exists();
++            File f1 = new File(FAIL1);
++            File f2 = new File(FAIL2);
 +            long before = -1;
 +            String saved = Trip.readFile(LAST_LAUNCH);
 +            if (saved != null) {
@@ -3015,8 +3181,13 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
 +                }
 +            }
 +            boolean valid = now >= FIRST_VALID_MS && now < LAST_VALID_MS;
-+            boolean isolated = valid && before >= FIRST_VALID_MS &&
-+                               now > before && now - before > SHORT_RUN_GAP_MS;
++            boolean prior = before >= FIRST_VALID_MS && before < LAST_VALID_MS;
++            boolean isolated = valid && prior && now > before && now - before > SHORT_RUN_GAP_MS;
++            String clock = !valid ? "untrusted" : !prior ? "unknown" :
++                           now < before ? "rollback" : isolated ? "gap" : "near";
++            bootEvidence(starting, disabled, f1.exists(), f2.exists(),
++                         new File(SHORT_STOP).exists(), clock);
++            if (disabled || !starting) return;
 +            if (!valid && before <= 0L) return;
 +            FileOutputStream out = new FileOutputStream(LAST_LAUNCH);
 +            try {
@@ -3025,8 +3196,6 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
 +            } finally {
 +                out.close();
 +            }
-+            File f1 = new File(FAIL1);
-+            File f2 = new File(FAIL2);
 +            if (f1.exists() || f2.exists()) {
 +                if (isolated) {
 +                    if (f1.isFile()) f1.delete();
@@ -3047,7 +3216,12 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
 +    // must go through the normal guard, as must any crash or failed start.
 +    public void bundleStopped() {
 +        synchronized (LOCK) {
-+            if (instance != null || !stopped || !serviced || serviceFailed || confirmed) return;
++            if (instance != null || !stopped || confirmed) return;
++            if (!serviced || serviceFailed) {
++                status(serviceFailed ? "boot: service error before confirmation" :
++                                       "boot: stopped before menu serviced");
++                return;
++            }
 +            long elapsed = System.currentTimeMillis() - startedAt;
 +            if (elapsed < 0 || elapsed >= CONFIRM_MS) return;
 +            try {
@@ -3074,7 +3248,7 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
              boolean b = new File(FAIL1).delete();
              b = new File(FAIL2).delete() || b;
              StringBuffer m = new StringBuffer("boot confirmed after 10 s");
-@@ -102,14 +178,18 @@ public final class Probe implements Runnable {
+@@ -102,14 +205,18 @@ public final class Probe implements Runnable {
      }
  
      public static void launch(IFrameworkAccess framework) {
@@ -3095,7 +3269,7 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
          t.setDaemon(true);
          // normal priority: the menu's pictures must keep time while the HMI is busy
          t.setPriority(Thread.NORM_PRIORITY);
-@@ -117,12 +197,13 @@ public final class Probe implements Runnable {
+@@ -117,12 +224,13 @@ public final class Probe implements Runnable {
          status(framework == null ? "launched (framework is null)" : "launched");
      }
  
@@ -3110,7 +3284,7 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
          Menu.shutdown();
          try {
              Vu.shutdown();
-@@ -135,9 +216,9 @@ public final class Probe implements Runnable {
+@@ -135,9 +243,9 @@ public final class Probe implements Runnable {
              // ignore
          }
          if (p != null) {
@@ -3121,7 +3295,7 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
      }
  
      /* ---------------------------------------------------------------- loop */
-@@ -153,7 +234,6 @@ public final class Probe implements Runnable {
+@@ -153,7 +261,6 @@ public final class Probe implements Runnable {
          }
          long lastTick = 0;
          long started = System.currentTimeMillis();
@@ -3129,7 +3303,7 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
          boolean vuStarted = false;
          while (!stopped) {
              synchronized (Menu.M) {
-@@ -169,6 +249,7 @@ public final class Probe implements Runnable {
+@@ -169,6 +276,7 @@ public final class Probe implements Runnable {
              try {
                  Menu.service();
              } catch (Throwable t) {
@@ -3137,7 +3311,7 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
                  status("menu error", t);
              }
              try {
-@@ -176,6 +257,7 @@ public final class Probe implements Runnable {
+@@ -176,6 +284,7 @@ public final class Probe implements Runnable {
                  EspOta.service();                           // MIBDash: ESP32 update from the SD card
                  EspLog.service();                           // beta2: ESP log for "Save logs"
              } catch (Throwable t) {
@@ -3145,7 +3319,7 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
                  status("bt error", t);
              }
              // beta3: VU meter stage 1 (read only, GEM switch). Its own try: on
-@@ -190,13 +272,22 @@ public final class Probe implements Runnable {
+@@ -190,13 +299,22 @@ public final class Probe implements Runnable {
                  try {
                      Obd.service();
                  } catch (Throwable t) {
@@ -3171,7 +3345,7 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
              }
              // VU thread keeps its old start time (30 s up): only the boot
              // confirmation moved to 10 s in 1.0 (12.12).
-@@ -216,6 +307,7 @@ public final class Probe implements Runnable {
+@@ -216,6 +334,7 @@ public final class Probe implements Runnable {
              try {
                  tick();
              } catch (Throwable t) {
@@ -3180,7 +3354,7 @@ index efa23b9e6ee927f42439bc931955a427652cb758..61f71427a0fedf904e53f93c81354015
                  stopRecording("tick error");
              }
 diff --git a/mmi/src/local/mibdash/Screen.java b/mmi/src/local/mibdash/Screen.java
-index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926d7b7ce0e 100644
+index b182ba7219bd4b1109b63317389eb2055269ecfe..75254b4ab4e3597df16af3297ed3a5051879467c 100644
 --- a/mmi/src/local/mibdash/Screen.java
 +++ b/mmi/src/local/mibdash/Screen.java
 @@ -12,7 +12,7 @@ import java.util.zip.GZIPInputStream;
@@ -3511,7 +3685,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
          }
      }
  
-@@ -830,82 +904,736 @@ final class Screen {
+@@ -830,82 +904,749 @@ final class Screen {
          left(open.toString(), F_TITLE, x, 186, acc);
      }
  
@@ -3595,10 +3769,6 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +        if (knk != Integer.MIN_VALUE && knk <= -60) {
 +            return "KNOCK!";
 +        }
-+        int airp = Obd.get(Obd.AIRP);
-+        if (airp != Integer.MIN_VALUE && airp <= 100) {
-+            return "AIR LOW!";
-+        }
 +        int bstc = boostHundredths();
 +        if (bstc != Integer.MIN_VALUE && bstc >= 155) {
 +            return "OVERBOOST!";
@@ -3630,7 +3800,15 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +        if (diffS==2) return "DIFF HOT!";
 +        if (iatS==2) return "IAT HOT!";
 +        if (airtS==2) return "COMPR HOT!";
-+        return null;
++        int airp=Obd.get(Obd.AIRP);
++        return airp!=Trip.NONE && airp<=100 ? tankLabel(airp,true) : null;
++    }
++
++    private static String tankLabel(int pressure,boolean critical) {
++        int context=Obd.tankContext();
++        if (context==Obd.TANK_RISE) return "TANK RISING";
++        if (context==Obd.TANK_AFTER_LIFT) return join(join("TANK ",tenths(pressure))," bar");
++        return critical ? "TANK LOW!" : "TANK LOW";
 +    }
 +
 +    // Keep an axle pair readable at cluster resolution. Never display a DTC.
@@ -3660,8 +3838,6 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +        if (Obd.heatLevel(Obd.AIRT) == 1) return "WARN COMPR";
 +        int knk = Obd.get(Obd.KNK);
 +        if (knk != Integer.MIN_VALUE && knk <= -30) return "WARN KNOCK";
-+        int airp = Obd.get(Obd.AIRP);
-+        if (airp != Integer.MIN_VALUE && airp <= 110) return "WARN AIR";
 +        int bstc = boostHundredths();
 +        if (bstc != Integer.MIN_VALUE && bstc >= 140) return "WARN BOOST";
 +        int volt = Obd.get(Obd.VOLT);
@@ -3671,15 +3847,10 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +        if (rail != Integer.MIN_VALUE && ((running && rail <= 35) || rail >= 215)) return "WARN RAIL";
 +        int rpm = Obd.get(Obd.RPM);
 +        if (rpm != Integer.MIN_VALUE && rpm >= 6600) return "WARN RPM";
-+        return lowBellowsLabel(Obd.get(Obd.AIR_LOW));
-+    }
-+
-+    private static boolean anyCritHazard() {
-+        return critReason() != null;
-+    }
-+
-+    private static boolean anyWarnHazard() {
-+        return warnReason() != null;
++        String corner=lowBellowsLabel(Obd.get(Obd.AIR_LOW));
++        if (corner!=null) return corner;
++        int airp=Obd.get(Obd.AIRP);
++        return airp>100 && airp<=110 ? tankLabel(airp,false) : null;
 +    }
 +
 +    private static int nodePct(int v, int base, int target) {
@@ -3791,13 +3962,6 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +                right(lim1, F_SMALL, x1 - 14, 161, C_DIM);
              }
 -            centre(t(T_DEGC), F_UNIT, cx, 152, C_DIM);
--        }
--        panel(TILE_X0, 182, TILE_X0 + 3 * TILE_W + 2 * TILE_GAP, 232, false, false);
--        int[] lab = {T_BOOST, T_RPM, airPair() ? T_IAT_STRIP : T_AIR_STRIP, T_VOLT};   // rc4: one or two air temperatures
--        for (int i = 0; i < 4; i++) {
--            centre(t(lab[i]), F_SMALL, STRIP4[i], 186, C_DIM);
--            if (i > 0) {
--                rect((STRIP4[i - 1] + STRIP4[i]) / 2, 190, 1, 37, C_SEP, 255);
 +            return;
 +        }
 +        int[] col = pct >= 100 ? (gearboxState()==1 ? C_DIM : C_GOOD) : pct >= 35 ? C_AMBER : C_COLD;
@@ -3849,7 +4013,13 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +        if (page == CAR_START) {
 +            centre(lang()==1 ? "Turn roller for HIGHWAY" : "Obróć rolkę: TRASA",F_HINT,400,HINT_Y,C_HINT);
 +            return;
-+        }
+         }
+-        panel(TILE_X0, 182, TILE_X0 + 3 * TILE_W + 2 * TILE_GAP, 232, false, false);
+-        int[] lab = {T_BOOST, T_RPM, airPair() ? T_IAT_STRIP : T_AIR_STRIP, T_VOLT};   // rc4: one or two air temperatures
+-        for (int i = 0; i < 4; i++) {
+-            centre(t(lab[i]), F_SMALL, STRIP4[i], 186, C_DIM);
+-            if (i > 0) {
+-                rect((STRIP4[i - 1] + STRIP4[i]) / 2, 190, 1, 37, C_SEP, 255);
 +        // F_SMALL ink spans 241..248, between the slide and the NAV badge.
 +        // Keep all four captions stationary as the accent moves.
 +        int y = CARD_Y1 - 1;
@@ -3962,12 +4132,22 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +        boolean complete=live && warmupDataComplete();
 +        String state = !live ? "NO LINK" : rpm==Trip.NONE ? "NO DATA" : rpm<300 ? "ENG OFF" :
 +                       !complete ? "PARTIAL" : pct<100 ? "GENTLE" : "WARMED UP";
-+        boolean critical=live && anyCritHazard();
-+        if (critical || (live && anyWarnHazard())) {
-+            int[] alert = critical ? C_BAD : C_AMBER;
++        String critical=live ? critReason() : null;
++        String reason=critical!=null ? critical : live ? warnReason() : null;
++        if (reason!=null) {
++            int[] alert = critical!=null ? C_BAD : C_AMBER;
 +            rect(172,152,96,2,alert,235);
 +            rect(532,152,96,2,alert,235);
-+            centre(lang()==1?"CHECK INSTRUMENT CLUSTER":"SPRAWDŹ WSKAŹNIKI", F_LABEL,400,146,alert);
++            String detail=lang()==1?"CHECK INSTRUMENT CLUSTER":"SPRAWDŹ WSKAŹNIKI";
++            if (reason.startsWith("TANK ")) {
++                int p=Obd.get(Obd.AIRP);
++                if (p!=Trip.NONE) {
++                    detail=join(join(lang()==1?"LOW AIR TANK  ":"ZBIORNIK  ",tenths(p))," bar");
++                }
++            } else if (reason.equals(lowBellowsLabel(Obd.get(Obd.AIR_LOW)))) {
++                detail=lang()==1?"LOW AIR SPRING PRESSURE":"NISKIE CIŚNIENIE W MIECHU";
++            }
++            centre(detail,F_LABEL,400,146,alert);
 +            return;
 +        }
 +        int[] c = !live || rpm<300 || !complete ? C_DIM : pct==100 ? B_TEAL : B_ICE;
@@ -4064,6 +4244,12 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +            note = crit==null && warn.equals(lowBellowsLabel(Obd.get(Obd.AIR_LOW)))
 +                ? (en ? "Low air spring pressure" : "Niskie ciśnienie w miechu")
 +                : (en ? "Check the instrument cluster" : "Sprawdź zestaw wskaźników");
++            if (title.startsWith("TANK ")) {
++                int context=Obd.tankContext();
++                note = context==Obd.TANK_AFTER_LIFT
++                        ? (en ? "Low pressure after lift" : "Niskie ciśnienie po podniesieniu")
++                        : (en ? "Low air tank pressure" : "Niskie ciśnienie w zbiorniku");
++            }
 +            color = crit != null ? C_BAD : C_AMBER;
 +        } else if (rpm == Trip.NONE || rpm < 300) {
 +            title = rpm == Trip.NONE ? "NO DATA" : "ENG OFF";
@@ -4305,7 +4491,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
      }
  
      /* DPF page: soot calculated / measured (manufacturer data, later), the
-@@ -1045,7 +1773,7 @@ final class Screen {
+@@ -1045,7 +1786,7 @@ final class Screen {
                  left(lines[i], F_VALUE, x, 124 + i * 18, C_DIM);
              }
          }
@@ -4314,7 +4500,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
      }
  
      private void warnValues(int arg) {
-@@ -1076,97 +1804,375 @@ final class Screen {
+@@ -1076,97 +1817,375 @@ final class Screen {
          }
      }
  
@@ -4526,7 +4712,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +            blackSportDetails(live,knk,retard,lambda,lambda2,lambdaReq);
 +            driveTemperatures(intake,oil,cool,gbx);
 +            return;
-         }
++        }
 +        int[] reference = C_COLD;
 +
 +        sportArc(240,"KNOCK MAX",retard,0,100,retard>=30);
@@ -4555,7 +4741,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +            largeDriveTemperature(STRIP4[2],"COOL",cool,Obd.COOL,80,114);
 +            largeDriveTemperature(STRIP4[3],"ATF",gbx,Obd.GBX,GBX_BLUE,112);
 +            return;
-+        }
+         }
 +        driveTemperature(STRIP4[1],"OIL",oil,thermalZoneColor(Obd.OIL,oil,80));
 +        driveTemperature(STRIP4[0],"IAT",intake,thermalZoneColor(BOTH_INTAKES,intake,Trip.NONE));
 +        driveTemperature(STRIP4[2],"COOL",cool,thermalZoneColor(Obd.COOL,cool,80));
@@ -4586,22 +4772,6 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 -        v[0] = dist == Trip.NONE ? "--" : join(tenthsOf(dist, 100), " km");
 -        if (time == Trip.NONE) {
 -            v[1] = "--";
--        } else {
--            StringBuffer tm = new StringBuffer(16);
--            int m = time / 60;
--            tm.append(m / 60).append(" h ");
--            if (m % 60 < 10) {
--                tm.append('0');
--            }
--            tm.append(m % 60).append(" min");
--            v[1] = tm.toString();
--        }
--        v[2] = dist == Trip.NONE || time == Trip.NONE || time < 60 ? "--"
--            : join(String.valueOf((int) ((long) dist * 36L / 10L / time)), " km/h");
--        if (regen == Trip.NONE) {
--            v[3] = "--";
--        } else if (regen < 30) {
--            v[3] = t(T_REGEN_NO);
 +    private void statsBase() {
 +        if (black()) blackHeader(t(T_STATS),CAR_STATS);
 +        else {
@@ -4617,20 +4787,25 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +            rect(400,173,1,21,rule,255);
 +            rect(520,173,1,21,rule,255);
          } else {
--            v[3] = join(String.valueOf((regen + 30) / 60), " min");
--        }
--        v[4] = fuel == Trip.NONE || dist == Trip.NONE || dist < 500 ? "--"
--            : join(tenthsOf((int) ((long) fuel * 1000L / dist), 1), " l/100 km");
--        v[5] = fuel == Trip.NONE ? "--" : join(hundredths(fuel / 10), " l");
--        v[6] = degrees(Trip.get(Trip.OIL));
--        v[7] = degrees(Trip.get(Trip.GBX));
--        for (int r = 0; r < 4; r++) {
--            int y = 136 + r * 24;
--            if (r < 3 || !Car.petrol()) {
--                right(v[r], F_TITLE, 386, y, C_TEXT);
+-            StringBuffer tm = new StringBuffer(16);
+-            int m = time / 60;
+-            tm.append(m / 60).append(" h ");
+-            if (m % 60 < 10) {
+-                tm.append('0');
+-            }
+-            tm.append(m % 60).append(" min");
+-            v[1] = tm.toString();
 +            rect(320,173,1,21,rule,255);
 +            rect(480,173,1,21,rule,255);
-+        }
+         }
+-        v[2] = dist == Trip.NONE || time == Trip.NONE || time < 60 ? "--"
+-            : join(String.valueOf((int) ((long) dist * 36L / 10L / time)), " km/h");
+-        if (regen == Trip.NONE) {
+-            v[3] = "--";
+-        } else if (regen < 30) {
+-            v[3] = t(T_REGEN_NO);
+-        } else {
+-            v[3] = join(String.valueOf((regen + 30) / 60), " min");
 +    }
 +
 +    /* Values and scale positions use tenths, rounded once for both displays. */
@@ -4655,7 +4830,16 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
 +            left(digits,face,cx-total/2,face==F_BIG?64:face==F_BIG2?76:91,value==Trip.NONE?B_IDLE:color==C_COLD?B_ICE:B_WHITE);
 +            right(unit,F_VALUE,cx+(total+1)/2,100,C_DIM);
 +            return;
-+        }
+         }
+-        v[4] = fuel == Trip.NONE || dist == Trip.NONE || dist < 500 ? "--"
+-            : join(tenthsOf((int) ((long) fuel * 1000L / dist), 1), " l/100 km");
+-        v[5] = fuel == Trip.NONE ? "--" : join(hundredths(fuel / 10), " l");
+-        v[6] = degrees(Trip.get(Trip.OIL));
+-        v[7] = degrees(Trip.get(Trip.GBX));
+-        for (int r = 0; r < 4; r++) {
+-            int y = 136 + r * 24;
+-            if (r < 3 || !Car.petrol()) {
+-                right(v[r], F_TITLE, 386, y, C_TEXT);
 +        int font = width(digits, F_BIG2) > 136 ? F_MID : F_BIG2;
 +        int w = width(digits, font) + 6 + width(unit, F_UNIT);
 +        int x = cx - w / 2;
@@ -4770,7 +4954,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
      }
  
      private static String join(String a, String b) {
-@@ -1177,7 +2183,7 @@ final class Screen {
+@@ -1177,7 +2196,7 @@ final class Screen {
  
      /* v / div with one decimal ("48.2"), v >= 0. */
      private static String tenthsOf(int v, int div) {
@@ -4779,7 +4963,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
          StringBuffer s = new StringBuffer(8);
          s.append(t / 10).append('.').append(t % 10);
          return s.toString();
-@@ -1344,7 +2350,7 @@ final class Screen {
+@@ -1344,7 +2363,7 @@ final class Screen {
                  centre(below, F_SMALL, cx, 214, bc);
              }
          }
@@ -4788,7 +4972,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
      }
  
      /* ------------------------------------------------------ fault codes */
-@@ -1839,7 +2845,7 @@ final class Screen {
+@@ -1839,7 +2858,7 @@ final class Screen {
          centre(String.valueOf(numbers[1]), F_MID, 566, 130, C_TEXT);
          centre(String.valueOf(numbers[2]), F_MID, 566, 180, C_TEXT);
          if (st == Game.RUNNING) {
@@ -4797,7 +4981,7 @@ index b182ba7219bd4b1109b63317389eb2055269ecfe..605a790086ef22d38db9628678740926
              return;
          }
          boolean drive = Menu.driving();
-@@ -1854,14 +2860,14 @@ final class Screen {
+@@ -1854,14 +2873,14 @@ final class Screen {
              if (drive) {
                  centre(t(T_DRIVE), F_TITLE, pcx, py0 + 12, C_AMBER);
                  centre(t(T_DRIVE2), F_SMALL, pcx, py0 + 44, C_DIM);

@@ -4,7 +4,13 @@
 
 The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is versioned independently.
 
-## Unreleased · MIBDash 1.6.3 / ESP32-C3 1.3.20
+## Unreleased · MIBDash 1.6.4 / ESP32-C3 1.3.21
+
+- Record boot flags before confirmation. Show reservoir pressure context without lowering the existing red or amber thresholds. Engine and transmission critical alerts take priority.
+- Group differential sensors and optional transmission history reads with single-read fallback. Keep ATF independent. Prioritise fresh HIGHWAY data and expose raw suspension levels in opt-in USB traces.
+- Add [offline endurance tests](docs/build.md#offline-endurance-tests) for the polling scheduler and Java display. New request groups and indications still need an in-car test.
+
+### Earlier 1.6.3 / 1.3.20 changes
 
 Selected fixes from [upstream MIBDash 1.0.1](https://github.com/L0r3kp/MIBDash/releases/tag/MIBDash-1.0.1) are backported to the pinned CREC base.
 
