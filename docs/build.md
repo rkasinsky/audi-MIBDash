@@ -1,8 +1,22 @@
-[Overview](../README.md) · [Protocol](protocol.md) · [Русский](README.md)
+[Overview](../README.md) · [Protocol](protocol.md) · [Сборка на русском](build.ru.md)
 
 # Build and test
 
 Run commands from the root of a clean checkout on macOS or Linux. The ESP bridge and MMI application build independently. Only the optional flash command writes to hardware.
+
+## Start with both sources
+
+Flashing the ESP32-C3 does not install software on the MMI. Use one checkout for both components. Start with Git, Bash, JDK 17, a C++17 compiler, Node.js 18+ and Python 3.10+.
+
+```sh
+git clone --branch main https://github.com/rkasinsky/audi-MIBDash.git
+cd audi-MIBDash
+git rev-parse --short HEAD
+java -version
+javac -version
+```
+
+Save the commit ID with your build. The new pressure messages require MIBDash 1.6.2 and ESP 1.3.20. The clutch field is also understood by MIBDash 1.6.1.
 
 ## Desktop checks
 
@@ -24,7 +38,17 @@ Use Git and **JDK 17**. Both `java` and `javac` must be on PATH.
 
 The script fetches [MIBDash ae48d86](https://github.com/L0r3kp/MIBDash/tree/ae48d86153704f53910bdff5484cee1267a16699) into `upstream/MIBDash`, checks and applies [the patch](../patches/crec-allroad.patch), then runs the upstream J9 build. An existing checkout is left untouched. To rebuild an already patched tree, run `sh upstream/MIBDash/mmi/build.sh`.
 
-The output is `upstream/MIBDash/mmi/build/ClusterMapProbe.jar`. The upstream build checks class-file version 46 and disallowed bytecode. The default build omits optional CarDiag listeners. The JAR alone cannot install MIBDash or verify compatibility with a head unit. No vehicle-specific installation or rollback scripts are distributed here.
+The output is `upstream/MIBDash/mmi/build/ClusterMapProbe.jar`. The upstream build checks class-file version 46 and disallowed bytecode. The default build omits optional CarDiag listeners. Verify the application entry in the built JAR.
+
+```sh
+jar tf upstream/MIBDash/mmi/build/ClusterMapProbe.jar | grep 'local/mibdash/Screen.class'
+```
+
+If you update the patch, use a fresh checkout. Pulling this repository leaves an existing nested MIBDash checkout unchanged.
+
+### Installation boundary
+
+Copying the JAR onto an SD card will not install MIBDash. The JAR contains the application. Installation also requires compatible display assets, a deployment method and a rollback plan specific to the head unit. The [pinned upstream project](https://github.com/L0r3kp/MIBDash/tree/ae48d86153704f53910bdff5484cee1267a16699) lists **MHI2_ER_AU57x_K3663_1 only** for its own installer. Match the exact software train before considering any package. An MMI application version alone cannot establish compatibility. See the [upstream manual](https://github.com/L0r3kp/MIBDash/blob/ae48d86153704f53910bdff5484cee1267a16699/INSTRUKCJA.md) and [asset requirements](https://github.com/L0r3kp/MIBDash/blob/ae48d86153704f53910bdff5484cee1267a16699/THIRD_PARTY.md). No factory image, SD installer, boot changes or CarPlay modification are distributed here.
 
 ## Simulator
 
@@ -38,7 +62,7 @@ P6=/path/to/simulator/dane/mnt/persist/mibdash ./tools/test-mmi.sh
 
 This builds the simulator, then runs the Java tests with disposable settings. The UDP test uses loopback port 19841. Close any other simulator instance first. The upstream simulator build replaces its own `sim/build` and `sim/out` directories, so keep the input assets elsewhere.
 
-To regenerate the five screenshots in `docs/screens/` from synthetic values, run `./tools/preview/render.sh`. The renderer copies only the font and skins to a temporary directory. It reads no trip logs.
+To regenerate the five views and an air pressure warning example in `docs/screens/` from synthetic values, run `./tools/preview/render.sh`. The renderer copies only the font and skins to a temporary directory. It reads no trip logs.
 
 ## ESP32-C3 bridge
 
@@ -49,7 +73,7 @@ arduino-cli core install esp32:esp32@3.3.5 --additional-urls https://espressif.g
 ./firmware/audi_crec_esp32c3/build.sh
 ```
 
-For a local board, confirm the serial port with `arduino-cli board list`. The following optional command rebuilds and writes the image. Replace the example port with your board’s port.
+The application image is `firmware/audi_crec_esp32c3/build/audi_crec_esp32c3.ino.bin`. For a local board, confirm the serial port with `arduino-cli board list`. The following optional command rebuilds and writes the image. Replace the example port with your board’s port.
 
 ```sh
 ./firmware/audi_crec_esp32c3/flash.sh /dev/ttyACM0

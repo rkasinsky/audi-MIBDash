@@ -4,10 +4,51 @@
 
 The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is versioned independently.
 
-## Unreleased · 1.5.4 candidate / ESP32-C3 1.3.8
+## Unreleased · MIBDash 1.6.2 / ESP32-C3 1.3.20
+
+- SPORT and STAGE 2 can show the supercharger clutch state. A rejected extended request falls back to the standard motion group. The combined request still needs an in-car check.
+- The cluster can identify an air spring with persistently low reported pressure. This project advisory uses existing pressure samples. It does not read fault codes. [Thresholds and limitations](docs/protocol.md#air-spring-advisory)
+- New [English](docs/build.md) and [Russian](docs/build.ru.md) build instructions distinguish the MMI application from the ESP firmware and explain the limits of source distribution.
+
+### Earlier 1.6.1 / 1.3.19 changes
+
+- HIGHWAY can estimate CURRENT from engine speed and a fast injection signal. This experimental calibration applies only to the live display. TRIP AVG and recorded history keep the original ECU fuel rate. See [the model and fallback conditions](docs/protocol.md#trip-coverage).
+- HIGHWAY shows an experimental suspension level on a five-segment scale. Optional corner pressure samples are available in USB diagnostics.
+
+- The black SPORT view puts boost on a linear scale with a zero marker with separate B1, B2 and target lambda values. The temperature strip uses larger numerals. Other skins retain the original gauges.
+- START restores a fourth SPORTDIFF bar. Only oil, coolant and ATF contribute to warm-up. The black HIGHWAY, SPORT and STAGE 2 views share a larger temperature strip with an ATF label and smaller page tabs. START, TEMPS, HIGHWAY and STAGE 2 use larger numerals where space permits.
+- ESP 1.3.17 records selector and drive program observations in CREC3 history without adding a field to the cluster display.
+- Diagnostic tools can compare shorter fuel request groups and check the combined DL501 query against individual readings. Both still require validation on the vehicle.
+
+- ESP 1.3.16 corrects DL501 fluid and controller readings to block 02 DIDs 2104 and 0301. Earlier gbx peaks came from 1021, whose meaning is unconfirmed. Do not use them to calibrate ATF warnings. The CSV exporter distinguishes legacy CREC1 logs from CREC2 by source DID.
+- MIBDash 1.5.9 uses oil, coolant and S tronic for START and TEMPS warm-up. A cool or missing differential no longer delays completion. Its reading stays on TEMPS and high temperature alerts retain priority.
+- ESP 1.3.15 shortens the fast polling period on HIGHWAY and STAGE 2, avoids unnecessary reads on page changes and resumes an interrupted header restore after confirmed commands. The changes still need an in-car test. Display temperature thresholds are unchanged.
+- ESP 1.3.14 adds a rolling seven-minute RAM history and an experimental [Save logs export](docs/protocol.md#save-logs). A desktop test covers the Java receiver. The new CSV tool retains sample ages and rejects partial exports.
+- The bridge refreshes due ignition corrections before slow controller visits and gives overdue fluid readings priority. Expiry intervals and warning thresholds are unchanged.
+- HIGHWAY keeps the trip distance, current consumption and trip average. The factory cluster already shows remaining range, so the bridge no longer requests fuel level.
+- HIGHWAY → TEMPS → SPORT → STAGE 2 is the new roller order. All four pages display trip distance unless a higher-priority status is active. Program codes stay off the display.
+
+### Earlier 1.5.7 / 1.3.11 changes
+
+- HIGHWAY displays remaining range next to the trip average, rounded down in 10 km steps. This profile assumes a 75 L tank.
+- Fuel level comes from an independent, infrequent PID 2F request. A missing reading leaves range blank without interrupting the fast engine data.
+
+### Earlier 1.5.6 / 1.3.10 changes
+
+- Keep CYL steady when an older full snapshot repeats a recent set of cylinder corrections. Missing or expired data still clears the value.
+- Refresh SPORT data around secondary controller reads. Leave the existing expiry limits in place.
+- Reject implausible jumps to the maximum speed byte before updating the display and trip totals.
+
+### Earlier 1.5.5 / 1.3.9 changes
+
+- SPORT keeps the CYL caption stationary when the reading changes. OK indicates six fresh zero corrections. Missing readings show dashes.
+- BOOST shows measured pressure. The blue TARGET field belongs to lambda.
+- The bridge tries both banks and the mixture target together after sensor mapping. It skips repeated PID 70 probes when the ECU explicitly reports no commanded pressure A.
+
+### Earlier 1.5.4 / 1.3.8 changes
 
 - START shows the combined warm-up meter below the four temperature rows. TEMPS retains its meter.
-- SPORT combines worst ignition retard, boost and measured lambda. All four temperature fields follow the HIGHWAY ordering.
+- SPORT identifies the cylinder with the worst correction and adds optional B2S1, commanded boost and commanded lambda alongside the three main dials. All four temperature fields follow the HIGHWAY ordering.
 - TEMPS groups engine oil and coolant on the left, transmission fluid and controller temperatures on the right. The lower row shows both intake banks, the signed ATF change over the latest minute and the warmer of the two sport differential readings.
 - HIGHWAY places reservoir pressure, air compressor temperature (COMPR) and voltage below the consumption scale.
 - STAGE 2 pairs the rail pressure bar with six cylinder corrections. Voltage stays in the lower row. The bridge publishes the individual values from the existing grouped read.
@@ -18,6 +59,8 @@ The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is v
 - The bridge validates the intake presence bits in both query modes, handles a leading UDS read-pending reply and checks the ATF payload length.
 - SPORT accounts for sample age before a controller switch. Recovery covers repeated transport errors, missing primary readings and listener changes.
 - The simulator covers missing data, partial fuel coverage and engine-off voltage. The new pair still needs an in-car check.
+- Thermal warning levels follow incoming measurements across page changes. CYL requires a complete, simultaneous set of readings.
+- The bridge retries interrupted SPORT groups and rejects invalid ambient readings. Single-query fallback now waits briefly for the current fuel sample before reporting trip totals.
 
 ## v1.5.3 · First public source release
 

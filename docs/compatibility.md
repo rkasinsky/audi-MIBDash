@@ -17,8 +17,8 @@ The reference setup uses the colour instrument cluster’s NAV window. Check the
 
 ## What has been verified
 
-- **On the bench** · C++ protocol tests, the portal UI, J9 bytecode checks and eleven Java simulator suites. The gallery shows the application frame without the car’s own overlays.
-- **In a vehicle** · ECU telemetry through the ESP32-C3, all five polling profiles, steering wheel page changes and the raised footer. The 1.5.3 badge was visible on a reference cluster. The 1.5.4 SPORT layout and 1.3.8 lambda cadence still require vehicle testing.
+- **On the bench** · C++ protocol tests, the portal UI, J9 bytecode checks and 18 Java simulator suites. The gallery shows the application frame without the car’s own overlays.
+- **In a vehicle** · ECU telemetry through the ESP32-C3, all five polling profiles, steering wheel page changes and the raised footer. The 1.6.1 receiver and 1.3.19 bridge exchanged telemetry. The 1.6.2 / 1.3.20 pair is bench-tested. Confirm the combined clutch query, suspension transitions and pressure advisory on your hardware.
 - **Outside this release** · Factory firmware, boot changes, an SD installer and CarPlay integration patches. Compiling the JAR does not add these components.
 
 ## Troubleshooting
@@ -30,5 +30,8 @@ The reference setup uses the colour instrument cluster’s NAV window. Check the
 | The screen shows NO LINK | Inspect the bridge status for MMI port confirmation and check the local UDP path. |
 | The trip average shows dashes | Wait for sufficient distance and valid fuel coverage. See [trip totals](protocol.md#messages). |
 | A gauge updates more slowly than expected | Compare fresh samples with the [target periods](protocol.md#polling-intervals). A repeated snapshot does not represent a new measurement. |
+| CL or CLUTCH stays blank | Check for a rejected extended request in USB TRACE. Only 00 and 01 produce a value. |
+| LVL is unavailable | Check the height window and data age. The bridge does not assume a height from reservoir pressure. |
+| AIR RL LOW appears | See the [pressure advisory](protocol.md#air-spring-advisory) and verify actual pressure separately. |
 
 When reporting a result, include the platform family and test type. Leave out identifiers, photos of the vehicle and raw logs. See [contributing](../CONTRIBUTING.md).

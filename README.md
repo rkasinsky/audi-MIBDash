@@ -4,9 +4,9 @@
 
 **Live telemetry on the factory Audi A6 / A7 C7.5 cluster**
 
-<a href="CHANGELOG.md"><img src="docs/art/mmi.svg" alt="MMI patch 1.5.4"></a> <a href="firmware/audi_crec_esp32c3/"><img src="docs/art/esp.svg" alt="ESP32 firmware 1.3.8"></a> <a href="LICENSE.md"><img src="docs/art/terms.svg" alt="Separate component licenses"></a>
+<a href="CHANGELOG.md"><img src="docs/art/mmi.svg" alt="MMI patch 1.6.2"></a> <a href="firmware/audi_crec_esp32c3/"><img src="docs/art/esp.svg" alt="ESP32 firmware 1.3.20"></a> <a href="LICENSE.md"><img src="docs/art/terms.svg" alt="Separate component licenses"></a>
 
-[Русский](docs/README.md) · [Build](docs/build.md) · [Compatibility](docs/compatibility.md) · [Roadmap](ROADMAP.md)
+[Русский](docs/README.md) · [Build from source](docs/build.md) · [Compatibility](docs/compatibility.md) · [Roadmap](ROADMAP.md)
 
 <img src="docs/screens/sport.png" width="480" alt="SPORT · ignition correction, boost and measured lambda">
 
@@ -16,7 +16,13 @@ Simulator frame with synthetic readings. [Previous 1.5.3 animation](docs/screens
 
 This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 TFSI CREC. It puts five views in the cluster’s **NAV** tab. The steering wheel roller changes pages. Once configured, the ESP32-C3 handles the diagnostic connection without a phone.
 
-[**Unreleased on main**](CHANGELOG.md) · MIBDash patch 1.5.4 and ESP32-C3 firmware 1.3.8. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
+[**Unreleased**](CHANGELOG.md) · MIBDash patch 1.6.2 and ESP32-C3 firmware 1.3.20. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
+
+### Where is the MMI application?
+
+[**Build both components**](docs/build.md) · [**Собрать MMI и ESP32-C3**](docs/build.ru.md)
+
+Flashing the ESP installs only the bridge. The head unit also needs MIBDash. In a clean checkout, `./tools/build-mmi.sh` fetches the pinned upstream source and applies the [CREC patch](patches/crec-allroad.patch). The resulting `upstream/MIBDash/mmi/build/ClusterMapProbe.jar` needs a compatible installation method for the exact MMI software train. Read [what the JAR includes](docs/build.md#installation-boundary) first.
 
 [Hardware matrix](docs/compatibility.md) · [Wire format](docs/protocol.md) · [Contributing](CONTRIBUTING.md)
 
@@ -24,11 +30,11 @@ This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 
 
 | View | What you see |
 | --- | --- |
-| [**START**](docs/screens/start.png) | Four temperature rows and a combined warm-up meter below them |
-| [**HIGHWAY**](docs/screens/highway.png) | Current and average consumption, air reservoir pressure, compressor temperature, voltage and four temperatures |
-| [**SPORT**](docs/screens/sport.png) | Worst ignition correction, boost and measured lambda above four temperatures |
+| [**START**](docs/screens/start.png) | Engine oil, coolant and S tronic with a combined warm-up meter. SPORTDIFF has its own bar and IAT stays in the header |
+| [**HIGHWAY**](docs/screens/highway.png) | Current and average consumption, ride level, air reservoir pressure, compressor temperature, voltage and four temperatures |
 | [**TEMPS**](docs/screens/engine.png) | Engine oil and coolant beside S tronic fluid (ATF) and controller (TCU) temperatures, with intake banks, one-minute ATF change and the warmer sport differential reading below |
-| [**STAGE 2**](docs/screens/air.png) | Fuel rail pressure, ignition retard for each cylinder, S tronic temperature, fuel rate and voltage |
+| [**SPORT**](docs/screens/sport.png) | Linear boost gauge on the black skin, worst correction and cylinder, both lambda banks, commanded lambda and supercharger clutch |
+| [**STAGE 2**](docs/screens/air.png) | Fuel rail pressure, ignition retard for each cylinder, fuel rate, voltage and supercharger clutch. The black skin shares the HIGHWAY and SPORT temperature strip |
 
 <details>
 <summary><b>All five screens · static simulator gallery</b></summary>
@@ -36,10 +42,23 @@ This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 
 <p align="center">
 <img src="docs/screens/start.png" alt="START warm-up indicators" width="480"><br>
 <img src="docs/screens/highway.png" alt="HIGHWAY consumption and temperatures" width="480"><br>
-<img src="docs/screens/sport.png" alt="SPORT ignition correction, boost and lambda" width="480"><br>
 <img src="docs/screens/engine.png" alt="TEMPS thermal overview" width="480"><br>
+<img src="docs/screens/sport.png" alt="SPORT ignition correction, boost and lambda" width="480"><br>
 <img src="docs/screens/air.png" alt="STAGE 2 rail pressure and ignition correction by cylinder" width="480">
 </p>
+</details>
+
+### Reading the new indicators
+
+- **CL / CLUTCH** shows `Op` for open, `Cl` for closed and `--` during transitions or when the signal is unavailable. This is the engine supercharger clutch.
+- **LVL** estimates the settled suspension position on a five-segment scale. Position 3/5 is still unverified.
+- **AIR RL LOW** means two consecutive low pressure reports for the rear left air spring. The existing **AIR LOW!** alert concerns the reservoir. These are [project indicators](docs/protocol.md#air-spring-advisory). They do not establish a leak or identify a failed part.
+
+<details>
+<summary>Example of a low pressure warning</summary>
+
+![Rear left air spring pressure advisory](docs/screens/air-warning.png)
+
 </details>
 
 ## How it works
@@ -59,11 +78,13 @@ flowchart LR
     class MMI,FIS display
 ```
 
-The bridge groups engine readings into two requests. The current page determines how often each group runs. SPORT also requests measured lambda. RPM stays available internally for engine state and alerts. START checks the transmission and differential more often. Without a page hint the bridge returns to a slower background schedule.
+The bridge groups engine readings into two requests. The current page determines how often each group runs. SPORT also checks [both lambda banks and commanded lambda](docs/protocol.md#sport-readings-and-targets). Availability depends on the ECU. RPM stays available internally for engine state and alerts. START checks the transmission and differential more often. Without a page hint the bridge returns to a slower background schedule.
 
 ### Reading the trip display
 
-HIGHWAY shows total measured distance at the top right. **TRIP AVG** uses the whole measured trip. **AVG EST.** uses only intervals with both speed and fuel measurements. Dashes indicate insufficient data. A BLE reconnect keeps the counters, while a power cycle starts a new trip. See [coverage and timing](docs/protocol.md#trip-coverage).
+On HIGHWAY, CURRENT uses an [experimental estimate](docs/protocol.md#trip-coverage) when supported. The trip totals still use the original ECU rate.
+
+The roller cycles through HIGHWAY → TEMPS → SPORT → STAGE 2. The top right of each page shows the measured trip distance, including 0.0 km. Alerts and loss of connection take priority. **TRIP AVG** uses the whole measured trip. **AVG EST.** uses only intervals with both speed and fuel measurements. Dashes indicate insufficient data. A BLE reconnect keeps the counters, while a power cycle starts a new trip. See [coverage and timing](docs/protocol.md#trip-coverage).
 
 ## Try the code
 
