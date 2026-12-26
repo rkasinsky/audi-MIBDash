@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="docs/art/mibdash.svg" width="100%" alt="Audi MIBDash · CREC — MIB2 High, ESP32-C3 and OBD-II">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screens/cluster.png">
+  <source media="(max-width: 760px)" srcset="docs/screens/tour.gif">
+  <img src="docs/screens/cluster.gif" width="100%" alt="MIBDash CREC · five telemetry views in NAV">
+</picture>
 
 **Live telemetry on the factory Audi A6 / A7 C7.5 cluster**
 
@@ -8,11 +12,9 @@
 
 [Русский](docs/README.md) · [Installation](INSTALL.md) · [Build from source](docs/build.md) · [Compatibility](docs/compatibility.md) · [Roadmap](ROADMAP.md)
 
-<img src="docs/screens/sport.png" width="480" alt="SPORT · ignition correction, boost and measured lambda">
+Simulator 1.6.2 · Sample data · [Close-up](docs/screens/tour.gif) · [Still frames](#on-the-cluster)
 
 </div>
-
-Simulator frame with synthetic readings. [Previous 1.5.3 animation](docs/screens/tour.gif). [View still frames](#on-the-cluster).
 
 This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 TFSI CREC. It puts five views in the cluster’s **NAV** tab. The steering wheel roller changes pages. Once configured, the ESP32-C3 handles the diagnostic connection without a phone.
 

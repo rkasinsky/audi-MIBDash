@@ -66,6 +66,8 @@ This builds the simulator, then runs the Java tests with disposable settings. Th
 
 To regenerate the five views and an air pressure warning example in `docs/screens/` from synthetic values, run `./tools/preview/render.sh`. The renderer copies only the font and skins to a temporary directory. It reads no trip logs.
 
+To rebuild the README tour, install FFmpeg and run `./tools/preview/tour.sh` after the simulator tests. The script captures five simulated pages and their transitions, adds illustrated dials and writes both GIFs and a still frame for reduced motion. It uses synthetic data only.
+
 ## ESP32-C3 bridge
 
 The tested board is the Nologo ESP32-C3 Super Mini with 4 MB flash, USB CDC and the `huge_app` partition scheme. Use Arduino CLI with the Espressif board index configured. The build was tested with core 3.3.5.

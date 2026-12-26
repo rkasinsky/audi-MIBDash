@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="art/mibdash.svg" width="100%" alt="Audi MIBDash · CREC — MIB2 High, ESP32-C3 and OBD-II">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="screens/cluster.png">
+  <source media="(max-width: 760px)" srcset="screens/tour.gif">
+  <img src="screens/cluster.gif" width="100%" alt="MIBDash CREC · пять экранов телеметрии в NAV">
+</picture>
 
 **Телеметрия на штатной приборке Audi A6 / A7 C7.5**
 
@@ -8,11 +12,9 @@
 
 [English](../README.md) · [Установка](install.ru.md) · [Сборка из исходников](build.ru.md) · [Совместимость](compatibility.md) · [Протокол](protocol.md) · [Другие проекты](related-projects.md)
 
-<img src="screens/sport.png" width="480" alt="SPORT · коррекция зажигания, наддув и лямбда">
+Симулятор 1.6.2 · Пример показаний · [Крупный план](screens/tour.gif) · [Снимки экранов](#экраны)
 
 </div>
-
-Кадр симулятора 1.6.2 с условными значениями. [Анимация предыдущей версии 1.5.3](screens/tour.gif). Штатную рамку NAV рисует сама приборка.
 
 Телеметрия двигателя, трансмиссии и пневмоподвески на штатной цветной приборке Audi A6 / A7 C7.5. Экраны открываются во вкладке NAV и переключаются левым роликом руля. После настройки телефон для сбора данных не нужен.
 
