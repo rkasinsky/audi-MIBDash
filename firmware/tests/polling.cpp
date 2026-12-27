@@ -112,7 +112,11 @@ static string answer(const string& c) {
     if (c=="222B04") return "622B0442";
     if (c=="222BAE") return "622BAE9C";
     if (c=="222B84") return "622B8440";
-    if (c==crec::AIR_QUERY) return scenario=="reject"?"NO DATA":"622BAE9C2B84402B94022B8EB92B90BB";
+    if (c==crec::AIR_QUERY) {
+        if (scenario=="reject" || (scenario=="recover" && counts[c]==4) ||
+            (scenario=="repeated" && counts[c]>=4)) return "NO DATA";
+        return "622BAE9C2B84402B94022B8EB92B90BB";
+    }
     if (c==crec::BELLOWS_QUERY) return "622BB0452BB1452BB23E2BB33E";
     if (c=="222104") return "62210482";
     if (c=="220301") return "6203017E";
@@ -266,9 +270,11 @@ int main(int argc,char** argv){
             if (scenario=="recover") assert(counts[query]>5);
             else assert(counts[query]==5);
         }
+        if (scenario=="recover") assert(counts[crec::AIR_QUERY]>5 && data["lvl"].calls>4);
+        else assert(counts[crec::AIR_QUERY]==5);
         assert(data["clutch"].invalid && data["clutch"].calls>=3);
     }
-    if(scenario=="reject") assert(counts[crec::HIGHWAY_QUERY]==1 && counts[crec::CLUTCH_QUERY]==1);
+    if(scenario=="reject") assert(counts[crec::AIR_QUERY]==1 && counts[crec::HIGHWAY_QUERY]==1 && counts[crec::CLUTCH_QUERY]==1);
     if(scenario=="soak")assert(drops && reconnects);
     std::cout<<page<<","<<scenario<<","<<duration/1000<<","<<polls<<","<<maxTick
              <<","<<late<<","<<restores<<","<<reconnects<<","<<forced

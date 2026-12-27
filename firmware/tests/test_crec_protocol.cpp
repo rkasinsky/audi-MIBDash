@@ -535,6 +535,26 @@ static void testLevelGroup() {
   assert(values[0]==69 && values[1]==69 && values[2]==62 && values[3]==62);
   assert(!parseBellows("622BB0452BB1452BB23E2BB3FF",values));
   assert(!parseBellows("622BB0452BB1452BB23E",values));
+  RideFilter filter{};
+  assert(filter.observe(2,187,192,0,100)==INT32_MIN);
+  assert(filter.observe(2,187,192,0,12100)==2);
+  assert(filter.observe(2,184,181,33,24100)==2);
+  assert(filter.observe(2,186,179,28,36100)==2);
+  assert(filter.observe(2,190,170,25,48100)==INT32_MIN);
+  assert(filter.observe(2,186,200,25,60100)==INT32_MIN);
+  assert(filter.observe(2,186,179,-1,72100)==INT32_MIN);
+  assert(filter.observe(2,255,179,33,84100)==INT32_MIN);
+  assert(filter.observe(3,186,186,10,96100)==INT32_MIN);
+  assert(filter.observe(2,184,181,10,108100)==INT32_MIN);
+  assert(filter.observe(2,184,181,10,140100)==INT32_MIN);
+  filter={};
+  b.updateSpeed(0,150000);
+  assert(publishAirGroup(b,"622BAE822B844E2B94022B8EBB2B90C0",150100,&r,&filter));
+  assert(r.level==INT32_MIN);
+  b.updateSpeed(0,162000);
+  assert(publishAirGroup(b,"622BAE822B844E2B94022B8EBB2B90C0",162100,&r,&filter));
+  assert(r.level==2 && b.buildCmd1(162100,packet,sizeof(packet)));
+  assert(std::strstr(packet," lvl=2") && std::strstr(packet," lvlmax=5"));
   std::puts("testLevelGroup: OK");
 }
 
@@ -609,7 +629,7 @@ static void testSportUpdates() {
     assert(PROFILES[k].temperatures<=3000 || k==BACKGROUND);
     assert(PROFILES[k].knock<2000);
   }
-  MotionExtension extension;
+  OptionalGroup extension;
   assert(extension.available(0));
   extension.rejected(0);
   assert(!extension.available(60000));

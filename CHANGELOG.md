@@ -4,7 +4,11 @@
 
 The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is versioned independently.
 
-## Unreleased · MIBDash 1.6.4 / ESP32-C3 1.3.22
+## Unreleased · MIBDash 1.6.4 / ESP32-C3 1.3.23
+
+- Reduce missing HIGHWAY level readings when one axle moves just outside the calibrated Normal range. Check both heights, selection history and fresh speed. Retry a previously working suspension group once after a failed read.
+
+### Earlier 1.3.22 changes
 
 - Retry a previously working supercharger clutch or HIGHWAY injection query once after a five-second pause. Base telemetry continues during the pause. Keep the two retry states independent.
 

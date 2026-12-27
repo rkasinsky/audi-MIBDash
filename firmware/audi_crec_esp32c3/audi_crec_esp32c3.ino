@@ -64,7 +64,7 @@
 #include "portal_status.h"
 #include "portal_page.h"
 
-static constexpr const char* FW_VERSION = "1.3.22-esp32c3";
+static constexpr const char* FW_VERSION = "1.3.23-esp32c3";
 
 // ESP32-C3 Super Mini pins
 static constexpr int PIN_LED = 8;   // On-board blue LED (active LOW)
@@ -172,10 +172,11 @@ static uint8_t gPage = crec::PAGE_COUNT;
 static crec::PollClock gMotionClock, gTemperatureClock;
 static uint32_t gAuxWaitingSince=0;
 static bool gLastWasMotion=false, gFallback=false;
-static crec::MotionExtension gHighwayGroup;
-static crec::MotionExtension gClutchGroup;
+static crec::OptionalGroup gHighwayGroup;
+static crec::OptionalGroup gClutchGroup;
 static crec::BellowsMonitor gBellowsMonitor;
-static bool gAirGroup=true;
+static crec::OptionalGroup gAirGroup;
+static crec::RideFilter gRideFilter;
 static bool gDiffGroup=true;
 #ifndef CREC_DISABLE_HISTORY
 static bool gDriveGroup=true;
@@ -308,7 +309,8 @@ static void resetPollTimers() {
   gHighwayGroup={};
   gClutchGroup={};
   gBellowsMonitor={};
-  gAirGroup=true;
+  gAirGroup={};
+  gRideFilter={};
   gDiffGroup=true;
 #ifndef CREC_DISABLE_HISTORY
   gDriveGroup=true;
@@ -1291,17 +1293,19 @@ static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile
       bool fc = false;
       if (selectUdsHeader("755", "7BF", fc, gen, deadlineMs, false)) {
         bool gotAny = false;
-        if (profile && gAirGroup && canContinueTick(gen,deadlineMs)) {
+        if (profile && gAirGroup.available(millis()) && canContinueTick(gen,deadlineMs)) {
           crec::RideSample ride{};
           gotAny=exchangeBounded(crec::AIR_QUERY,reply,sizeof(reply),gen,deadlineMs) &&
-                 isBleGenLive(gen) && crec::publishAirGroup(gBridge,reply,millis(),&ride);
+                 isBleGenLive(gen) && crec::publishAirGroup(gBridge,reply,millis(),&ride,&gRideFilter);
+          if (gotAny) gAirGroup.accepted();
           if (gotAny && traceActive()) {
             Serial.printf("[LEVEL] ms=%lu selection=%u front=%u rear=%u level=%ld\n",
                 (unsigned long)millis(), unsigned(ride.selection), unsigned(ride.front),
                 unsigned(ride.rear), (long)(ride.level==INT32_MIN ? -1 : ride.level));
           }
           if (!gotAny) {
-            gAirGroup=false;
+            gAirGroup.rejected(millis());
+            gRideFilter={};
             gBridge.setOptional(crec::SIG_LEVEL,INT32_MIN,millis());
             if (traceActive()) Serial.println("[AIR] using single requests");
           }
@@ -1497,7 +1501,7 @@ static bool groupTick(uint32_t gen) {
   // Give HIGHWAY a chance to refresh LVL before the MMI expires it at
   // 15 s. Do not preempt the ATF deadline or reorder first acquisitions.
   const uint32_t airAge=gBridge.ageMs(crec::SIG_AIRP,start);
-  const bool airFirst = auxDue && page==crec::HIGHWAY && gAirGroup && pollDue(POLL_AIR,start)
+  const bool airFirst = auxDue && page==crec::HIGHWAY && gAirGroup.available(start) && pollDue(POLL_AIR,start)
       && motionAge<350U && airAge!=UINT32_MAX && airAge>=12000U;
   if (gearboxFirst) gSlowRoundRobin=0;
   else if (airFirst) gSlowRoundRobin=2;
@@ -1582,7 +1586,7 @@ static bool groupTick(uint32_t gen) {
       gLastWasMotion=false;
       Serial.printf("[%s] group rejected, using base motion %s\n",
                     clutch ? "CLUTCH" : "FLOW",
-                    extension.state == crec::MotionExtension::Waiting ?
+                    extension.state == crec::OptionalGroup::Waiting ?
                     "for 5 s" : "until reconnect");
     } else if (++gMotionErrors>=2) {
       groupFallback("motion");

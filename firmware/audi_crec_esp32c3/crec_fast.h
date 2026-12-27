@@ -111,6 +111,33 @@ static inline int32_t rideLevel(uint8_t selection, uint8_t front, uint8_t rear) 
   return front>=lo && front<=hi && rear>=lo && rear<=hi ? level : INT32_MIN;
 }
 
+// Both axle readings can move in opposite directions on the road.
+// Require repeated Normal selection. At rest, check both axles for stability.
+// Never carry a level forward or manufacture the unverified third position.
+struct RideFilter {
+  uint8_t previous = 0, lastFront = 0, lastRear = 0;
+  uint32_t lastMs = 0;
+  int32_t observe(uint8_t selection, uint8_t front, uint8_t rear,
+                  int32_t speed, uint32_t now) {
+    const bool steady = previous == selection && now-lastMs <= 30000U;
+    const bool settled = speed>=0 && speed<6 && now-lastMs>=3000U &&
+        front>=180 && front<=193 && rear>=180 && rear<=193 &&
+        front+2>=lastFront && front<=lastFront+2 &&
+        rear+2>=lastRear && rear<=lastRear+2;
+    lastFront=front;
+    lastRear=rear;
+    previous = selection;
+    lastMs = now;
+    const int32_t strict = rideLevel(selection,front,rear);
+    if (strict != INT32_MIN || selection != 2 || !steady || (speed<6 && !settled)) return strict;
+    const int sum = int(front)+rear;
+    const int delta = int(front)-rear;
+    if (front >= 176 && front <= 196 && rear >= 176 && rear <= 196 &&
+        delta >= -12 && delta <= 12 && sum >= 2*182 && sum <= 2*191) return 2;
+    return INT32_MIN;
+  }
+};
+
 // The two one-byte differential readings fit a single normal-addressed
 // ISO-TP frame (positive SID + two DID/value pairs = 7 bytes).
 static constexpr const char* DIFF_QUERY = "222B032B04";
@@ -130,7 +157,7 @@ struct RideSample {
 };
 
 static inline bool publishAirGroup(MibBridge& bridge, const char* raw, uint32_t now,
-                                   RideSample* sample=nullptr) {
+                                   RideSample* sample=nullptr, RideFilter* filter=nullptr) {
   uint8_t b[16];
   if (parseHexBytes(raw,"622BAE",b,sizeof(b))!=sizeof(b) ||
       readU16(b,4)!=0x2B84 || readU16(b,7)!=0x2B94 ||
@@ -138,7 +165,11 @@ static inline bool publishAirGroup(MibBridge& bridge, const char* raw, uint32_t 
       b[3]==255 || b[6]==255) return false;
   bridge.setSample(SIG_AIRP,(int32_t(b[3])*4+2)/5,now);
   bridge.setSample(SIG_AIRT,int32_t(b[6])-50,now);
-  const int32_t level=rideLevel(b[9],b[12],b[15]);
+  int32_t speed=0;
+  uint32_t age=0;
+  if (!bridge.readSample(SIG_SPD,now,speed,age)) speed=-1;
+  const int32_t level=filter ? filter->observe(b[9],b[12],b[15],speed,now)
+                             : rideLevel(b[9],b[12],b[15]);
   bridge.setOptional(SIG_LEVEL,level,now);
   if (sample) *sample = {b[9],b[12],b[15],level};
   bridge.setSample(SIG_LEVEL_MAX,5,now);
@@ -209,7 +240,7 @@ struct TemperatureSample {
 
 // Probe an optional DID again only after it worked on this connection.
 // A failed probe leaves ordinary motion polling alone until reconnect.
-struct MotionExtension {
+struct OptionalGroup {
   enum State { First, Working, Waiting, Disabled } state = First;
   uint32_t failedAt = 0;
   bool available(uint32_t now) const {
