@@ -7,7 +7,7 @@
 | Что собрать | Где исходники | Что получится |
 | --- | --- | --- |
 | Приложение MMI 1.6.4 | [Патч CREC](../patches/crec-allroad.patch) к исходному проекту MIBDash | `upstream/MIBDash/mmi/build/ClusterMapProbe.jar` |
-| Мост ESP32-C3 1.3.21 | [Скетч и заголовки](../firmware/audi_crec_esp32c3/) | `firmware/audi_crec_esp32c3/build/audi_crec_esp32c3.ino.bin` и вспомогательные образы |
+| Мост ESP32-C3 1.3.23 | [Скетч и заголовки](../firmware/audi_crec_esp32c3/) | `firmware/audi_crec_esp32c3/build/audi_crec_esp32c3.ino.bin` и вспомогательные образы |
 
 Собирай оба компонента из одной версии исходников. На MMI 1.6.1 уже есть поля `LVL` и `CL`, но предупреждение о давлении в конкретном баллоне требует MIBDash 1.6.2 или новее и ESP 1.3.20 или новее.
 

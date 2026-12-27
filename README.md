@@ -18,11 +18,13 @@ Simulator 1.6.2 · Sample data · [Close-up](docs/screens/tour.gif) · [Still fr
 
 This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 TFSI CREC. It puts five views in the cluster’s **NAV** tab. The steering wheel roller changes pages. Once configured, the ESP32-C3 handles the diagnostic connection without a phone.
 
-[**Unreleased**](CHANGELOG.md) · MIBDash patch 1.6.4 and ESP32-C3 firmware 1.3.23. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
+[**Release candidate 1.6.4-rc.1**](CHANGELOG.md) · MIBDash patch 1.6.4 and ESP32-C3 firmware 1.3.23. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
 
 ### Where is the MMI application?
 
 [**First install, update and rollback**](INSTALL.md) · [**Установка и откат**](docs/install.ru.md)
+
+**Known issue on P3634.** Three consecutive unconfirmed starts can leave MIBDash disabled. If NAV stops showing the dashboard, save GEM status and logs while parked before restarting. The cause is still under investigation.
 
 Flashing the ESP installs only the bridge. The head unit also needs MIBDash. In a clean checkout, `./tools/build-mmi.sh` fetches the pinned upstream source and applies the [CREC patch](patches/crec-allroad.patch). The resulting `upstream/MIBDash/mmi/build/ClusterMapProbe.jar` needs a compatible installation method for the exact MMI software train. See [what the JAR includes](docs/build.md#installation-boundary) and [which installation path applies](INSTALL.md#start-here).
 

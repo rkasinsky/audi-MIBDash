@@ -4,7 +4,9 @@
 
 The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is versioned independently.
 
-## Unreleased · MIBDash 1.6.4 / ESP32-C3 1.3.23
+## MIBDash 1.6.4-rc.1 / ESP32-C3 1.3.23
+
+**Known issue.** On the P3634 test unit, three launches reached the UDP listener without logging boot confirmation. The start-up fuse disabled MIBDash. The cause is still under investigation. The NAV compass can also return with CarPlay. Save status and logs before restarting.
 
 - Reduce missing HIGHWAY level readings when one axle moves just outside the calibrated Normal range. Check both heights, selection history and fresh speed. Retry a previously working suspension group once after a failed read.
 
@@ -16,7 +18,7 @@ The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is v
 
 - Record boot flags before confirmation. Show reservoir pressure context without lowering the existing red or amber thresholds. Engine and transmission critical alerts take priority.
 - Group differential sensors and optional transmission history reads with single-read fallback. Keep ATF independent. Prioritise fresh HIGHWAY data and expose raw suspension levels in opt-in USB traces.
-- Add [offline endurance tests](docs/build.md#offline-endurance-tests) for the polling scheduler and Java display. New request groups and indications still need an in-car test.
+- Add [offline endurance tests](docs/build.md#offline-endurance-tests) for the polling scheduler and Java display. Suspension transitions, pressure warnings and retry timing still need wider vehicle validation.
 
 ### Earlier 1.6.3 / 1.3.20 changes
 
