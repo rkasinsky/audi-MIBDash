@@ -18,7 +18,7 @@ The reference setup uses the colour instrument cluster’s NAV window. Check the
 ## What has been verified
 
 - **On the bench** · C++ protocol tests, the portal UI, J9 bytecode checks and 20 Java simulator suites. The gallery shows the application frame without the car’s own overlays.
-- **In a vehicle** · ECU telemetry through the ESP32-C3, all five polling profiles, steering wheel page changes and the raised footer. The 1.6.1 receiver and 1.3.19 bridge exchanged telemetry. The 1.6.4 / 1.3.21 pair is bench-tested. Confirm the combined clutch query, suspension transitions and pressure advisory on your hardware.
+- **In a vehicle** · ECU telemetry through the ESP32-C3, all five polling profiles, steering wheel page changes and the raised footer. The 1.6.1 receiver and 1.3.19 bridge exchanged telemetry. The 1.3.21 bridge received both clutch states in a combined query on one CREC. The 1.3.22 bridge received a START page request from the MMI. Automatic retry after a failed query has been tested in simulation. Confirm the clutch indication, suspension transitions and pressure advisory on your hardware.
 - **Outside this release** · Factory firmware, boot changes, an SD installer and CarPlay integration patches. Compiling the JAR does not add these components.
 
 ## Troubleshooting

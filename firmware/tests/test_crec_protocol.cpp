@@ -609,6 +609,20 @@ static void testSportUpdates() {
     assert(PROFILES[k].temperatures<=3000 || k==BACKGROUND);
     assert(PROFILES[k].knock<2000);
   }
+  MotionExtension extension;
+  assert(extension.available(0));
+  extension.rejected(0);
+  assert(!extension.available(60000));
+  extension={};
+  extension.accepted();
+  extension.rejected(UINT32_MAX-99);
+  assert(!extension.available(4899) && extension.available(4900));
+  extension.accepted();
+  assert(extension.available(4901));
+  extension.rejected(4901);
+  assert(extension.available(9901));
+  extension.rejected(9902);
+  assert(!extension.available(99999));
   PollClock poll;
   assert(poll.due(10));
   poll.start(10,333);

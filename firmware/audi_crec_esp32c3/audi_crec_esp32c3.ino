@@ -64,7 +64,7 @@
 #include "portal_status.h"
 #include "portal_page.h"
 
-static constexpr const char* FW_VERSION = "1.3.21-esp32c3";
+static constexpr const char* FW_VERSION = "1.3.22-esp32c3";
 
 // ESP32-C3 Super Mini pins
 static constexpr int PIN_LED = 8;   // On-board blue LED (active LOW)
@@ -172,8 +172,8 @@ static uint8_t gPage = crec::PAGE_COUNT;
 static crec::PollClock gMotionClock, gTemperatureClock;
 static uint32_t gAuxWaitingSince=0;
 static bool gLastWasMotion=false, gFallback=false;
-static bool gHighwayGroup=true;
-static bool gClutchGroup=true;
+static crec::MotionExtension gHighwayGroup;
+static crec::MotionExtension gClutchGroup;
 static crec::BellowsMonitor gBellowsMonitor;
 static bool gAirGroup=true;
 static bool gDiffGroup=true;
@@ -305,8 +305,8 @@ static void resetPollTimers() {
   gSlowPending = false;
   gPageLease.page=crec::BACKGROUND;
   gPage=crec::PAGE_COUNT;
-  gHighwayGroup=true;
-  gClutchGroup=true;
+  gHighwayGroup={};
+  gClutchGroup={};
   gBellowsMonitor={};
   gAirGroup=true;
   gDiffGroup=true;
@@ -1549,13 +1549,15 @@ static bool groupTick(uint32_t gen) {
     gMotionClock.start(start,profile.fast);
     gLastWasMotion=true;
     crec::MotionSample v;
-    const bool highway = page==crec::HIGHWAY && gHighwayGroup;
-    const bool clutch = (page==crec::SPORT || page==crec::AIR) && gClutchGroup;
+    const bool highway = page==crec::HIGHWAY && gHighwayGroup.available(start);
+    const bool clutch = (page==crec::SPORT || page==crec::AIR) && gClutchGroup.available(start);
     const crec::MotionGroup group=highway ? crec::MotionGroup::Highway :
         clutch ? crec::MotionGroup::Clutch : crec::MotionGroup::Base;
     if (exchangeCmd(crec::motionQuery(group), reply, sizeof(reply), gen) &&
         crec::parseMotion(reply,v,group) && isBleGenLive(gen)) {
       gMotionErrors=0;
+      if (clutch) gClutchGroup.accepted();
+      if (highway) gHighwayGroup.accepted();
       uint32_t t=millis();
       gBridge.setSample(crec::SIG_RPM,v.rpm,t);
       gLastEngineReplyMs = t;
@@ -1573,14 +1575,15 @@ static bool groupTick(uint32_t gen) {
       publishBoost(v.mapDeciKpa*0.1f,t);
     } else if (highway || clutch) {
       // Give the baseline group its normal error budget on the next tick.
-      if (clutch) {
-        gClutchGroup=false;
-        gBridge.setOptional(crec::SIG_CLUTCH,INT32_MIN,millis());
-      } else gHighwayGroup=false;
+      auto& extension = clutch ? gClutchGroup : gHighwayGroup;
+      extension.rejected(millis());
+      if (clutch) gBridge.setOptional(crec::SIG_CLUTCH,INT32_MIN,millis());
       gMotionClock={};
       gLastWasMotion=false;
-      Serial.println(clutch ? "[CLUTCH] group rejected, using base motion" :
-                               "[FLOW] unsupported group, reverting to 204C for this session");
+      Serial.printf("[%s] group rejected, using base motion %s\n",
+                    clutch ? "CLUTCH" : "FLOW",
+                    extension.state == crec::MotionExtension::Waiting ?
+                    "for 5 s" : "until reconnect");
     } else if (++gMotionErrors>=2) {
       groupFallback("motion");
     }

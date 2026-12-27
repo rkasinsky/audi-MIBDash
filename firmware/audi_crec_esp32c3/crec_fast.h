@@ -207,6 +207,22 @@ struct TemperatureSample {
   int32_t centivolts;
 };
 
+// Probe an optional DID again only after it worked on this connection.
+// A failed probe leaves ordinary motion polling alone until reconnect.
+struct MotionExtension {
+  enum State { First, Working, Waiting, Disabled } state = First;
+  uint32_t failedAt = 0;
+  bool available(uint32_t now) const {
+    return state == First || state == Working ||
+           (state == Waiting && now - failedAt >= 5000U);
+  }
+  void accepted() { state = Working; }
+  void rejected(uint32_t now) {
+    failedAt = now;
+    state = state == Working ? Waiting : Disabled;
+  }
+};
+
 enum class MotionGroup { Base, Highway, Clutch };
 
 static inline const char* motionQuery(MotionGroup group) {

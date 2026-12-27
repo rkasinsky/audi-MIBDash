@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "firmware/audi_crec_esp32c3"
 MMI = ROOT / "upstream/MIBDash/mmi"
 SIM = MMI / "sim/out/MIBDash_Symulator"
-SCENARIOS = ("normal", "scroll", "partial", "reject", "stress", "slow", "fallback", "disconnect")
+SCENARIOS = ("normal", "scroll", "partial", "reject", "recover", "repeated", "stress", "slow", "fallback", "disconnect")
 COLUMNS = "page case seconds polls max_tick late restore reconnect force drops timeouts drive largest".split()
 SIGNALS = "cmd motion oil knock atf diff tcu air level lambda clutch trip".split()
 for signal in SIGNALS:

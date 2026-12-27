@@ -152,7 +152,7 @@ Both examples with fuel round to 10.0 l/100 km. A partial estimate requires at l
 
 The speed byte can saturate at 255. The bridge rejects that value without a recent baseline or when the increase exceeds 5 km/h plus 50 km/h per elapsed second. This is a display plausibility check. Rejected values do not refresh the speed timestamp, peak or distance. A following valid reading can bridge a gap up to five seconds.
 
-ESP 1.3.18 adds an experimental HIGHWAY display estimate. For that page only, the engine group appends DID `2097`. A missing, malformed or rejected group restores the original five-field request on the next polling turn for the rest of that BLE session. No additional round trip is scheduled.
+ESP 1.3.18 adds an experimental HIGHWAY display estimate. For that page only, the engine group appends DID `2097`. A missing, malformed or rejected group restores the original five-field request on the next polling turn. Through 1.3.21 that fallback lasts until BLE reconnects. The retry policy below applies from 1.3.22.
 
 At 6–250 km/h the bridge can send a faster `CMD1 fuel` estimate from a single accepted group. Its empirical model is `rpm × raw_2097 × 0.00022` L/h, rounded to tenths. The model accepts 500–7500 rpm and raw values 1–150. Its calibration is provisional and engine-specific. Zero or unknown injection data, missing support and low speeds retain the original `204C` source. Do not interpret that fallback as a reliable indication of fuel cut. The cluster has no separate indicator for the estimate. The bridge keeps measured `204C` for trip integration, history and other pages.
 
@@ -188,7 +188,11 @@ The optional group 2BB0–2BB3 reads the last reported corner pressures during t
 
 SPORT and STAGE 2 append engine DID `46E3` to the existing motion request. The six-DID query is `22F40C202AF423F40D204C46E3`. Assume a single status byte. Raw 00 maps to `clutch=0` (Op) and 01 maps to `clutch=1` (Cl). Observed 02 and 03 occurred during transitions. They and any other unrecognized values clear the display. No inference from boost or transmission program is made.
 
-The status was observed in standalone readings. The combined request needs verification on the target ECU. A rejected or malformed extended group disables the clutch extension for that BLE session and retries the standard group on the next polling turn. HIGHWAY retains its independent fuel request. MMI 1.6.1 already understands the clutch field.
+The combined request returned both 00 and 01 on the test CREC. One failed request on 1.3.21 disabled the extension for the rest of the BLE session. MMI 1.6.1 already understands the clutch field.
+
+### Optional motion requests in 1.3.22
+
+The bridge tracks support for `46E3` and `2097` independently. If a previously successful group fails, the next motion poll uses the base request. The bridge retries the extended group on its next eligible page poll after at least five seconds. A valid reply restores normal polling. A failed first request or a failed retry disables that extension until BLE reconnects. No extra round trip is scheduled. An unknown clutch byte in a valid reply clears the indication and polling continues.
 
 ## Air spring advisory
 

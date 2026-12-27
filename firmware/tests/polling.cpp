@@ -39,6 +39,7 @@ static bool flowControl=false;
 static std::map<string,std::vector<unsigned>> samples;
 static std::map<string,unsigned> counts;
 static std::mt19937 rng(26);
+static std::map<string,uint32_t> failedAt;
 static unsigned groupedMs=245;
 static const uint32_t baseMs=clockMs;
 static unsigned pageIndex=0;
@@ -55,6 +56,16 @@ static int expectedRx(const string& cmd) {
 }
 static string answer(const string& c) {
     if (c==crec::FAST_QUERY || c==crec::HIGHWAY_QUERY || c==crec::CLUTCH_QUERY) {
+        if (c!=crec::FAST_QUERY && (scenario=="recover" || scenario=="repeated")) {
+            if (counts[c]==4) {
+                failedAt[c]=millis();
+                return "NO DATA";
+            }
+            if (counts[c]==5) {
+                assert(millis()-failedAt.at(c)>=5000U && millis()-failedAt.at(c)<10000U);
+                if (scenario=="repeated") return "7F2231";
+            }
+        }
         if (scenario=="fallback" || (scenario=="reject" && c!=crec::FAST_QUERY)) return "7F2231";
         string v="62F40C2000202A0384F4230384F40D64204C0320";
         return v+(c==crec::FAST_QUERY?"":c==crec::HIGHWAY_QUERY?"20970012":"46E301");
@@ -249,6 +260,15 @@ int main(int argc,char** argv){
 #endif
         }
     }
+    if(scenario=="recover" || scenario=="repeated") {
+        assert(!forced && !reconnects && !gFallback && counts[crec::FAST_QUERY]>0);
+        for (const auto* query : {crec::HIGHWAY_QUERY,crec::CLUTCH_QUERY}) {
+            if (scenario=="recover") assert(counts[query]>5);
+            else assert(counts[query]==5);
+        }
+        assert(data["clutch"].invalid && data["clutch"].calls>=3);
+    }
+    if(scenario=="reject") assert(counts[crec::HIGHWAY_QUERY]==1 && counts[crec::CLUTCH_QUERY]==1);
     if(scenario=="soak")assert(drops && reconnects);
     std::cout<<page<<","<<scenario<<","<<duration/1000<<","<<polls<<","<<maxTick
              <<","<<late<<","<<restores<<","<<reconnects<<","<<forced

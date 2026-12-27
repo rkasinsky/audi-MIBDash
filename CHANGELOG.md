@@ -4,7 +4,11 @@
 
 The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is versioned independently.
 
-## Unreleased · MIBDash 1.6.4 / ESP32-C3 1.3.21
+## Unreleased · MIBDash 1.6.4 / ESP32-C3 1.3.22
+
+- Retry a previously working supercharger clutch or HIGHWAY injection query once after a five-second pause. Base telemetry continues during the pause. Keep the two retry states independent.
+
+### Earlier 1.6.4 / 1.3.21 changes
 
 - Record boot flags before confirmation. Show reservoir pressure context without lowering the existing red or amber thresholds. Engine and transmission critical alerts take priority.
 - Group differential sensors and optional transmission history reads with single-read fallback. Keep ATF independent. Prioritise fresh HIGHWAY data and expose raw suspension levels in opt-in USB traces.
