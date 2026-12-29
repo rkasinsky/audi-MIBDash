@@ -34,6 +34,8 @@ static void testSamples() {
   auto first = logSample(b,4001,3,true,true,true);
   first.drive=drive.take(4001,1,true);
   assert(first.drive==0x1620 && !drive.take(4002,1,true));
+  first.inputs={38,32};
+  first.inputAgePlusOne=51;
   h.append(first);
   assert(drive.capture("62210E00","62103500","62103B00",1,0,600));
   assert(drive.take(1000,1,true)==0x1000);
@@ -56,11 +58,11 @@ static void testSamples() {
   h.append(logSample(b,5001,3,true,false,true));
   h.append(logSample(b,6001,0,false,true,true));
   const std::string text=render(h,h.snapshot(6001));
-  assert(text.find("[CREC3] rows=3 ")==0);
+  assert(text.find("[CREC4] rows=3 ")==0);
   assert(text.find("private")==std::string::npos);
-  assert(text.find("[4001,3,7] 0@501,-,111@2001,91@1701,-,-,-,-,-80@502,-,620\n")!=std::string::npos);
-  assert(text.find("[5001,3,1] 0@1501,-,111@3001,-,-,-,-,-,-80@1502,-,-\n")!=std::string::npos);
-  assert(text.find("[6001,0,6] -,-,-,-,-,-,-,-,-,-,-\n[END] rows=3\n")!=std::string::npos);
+  assert(text.find("[4001,3,7] 0@501,-,111@2001,91@1701,-,-,-,-,-80@502,-,620,2620@50\n")!=std::string::npos);
+  assert(text.find("[5001,3,1] 0@1501,-,111@3001,-,-,-,-,-,-80@1502,-,-,-\n")!=std::string::npos);
+  assert(text.find("[6001,0,6] -,-,-,-,-,-,-,-,-,-,-,-\n[END] rows=3\n")!=std::string::npos);
   assert(h.snapshot(4001+LOG_WINDOW_MS).total==2);
   assert(h.snapshot(6001+LOG_WINDOW_MS).total==0);
   b.setSample(SIG_RPM,40000,42);
@@ -80,11 +82,13 @@ static void testWrapAndSize() {
   LogSample s{};
   for (size_t j=0;j<LOG_COLUMNS;++j) {
     s.values[j]=INT16_MIN;
-    s.ages[j]=65534;
+    s.ages[j]=SIGNAL_SPECS[LOG_FIELDS[j]].stale_ms;
   }
   s.drive=0x1622;
-  s.page=255;
-  s.flags=255;
+  s.page=5;
+  s.flags=7;
+  s.inputs={0,255};
+  s.inputAgePlusOne=3001;
   for(unsigned i=0;i<1000;++i) {
     s.ms=UINT32_MAX-(999-i)*1000;
     h.append(s);
@@ -92,9 +96,9 @@ static void testWrapAndSize() {
   auto r=h.snapshot(UINT32_MAX);
   assert(r.total==420);
   auto baseline=render(h,r);
-  assert(baseline.size()<=65536);
+  assert(baseline.size()<=65536 && baseline.find("622,00FF@3000\n")!=std::string::npos);
   assert(std::count(baseline.begin(),baseline.end(),'\n')==422);
-  assert(baseline.find("[4294548295,255,255]")!=std::string::npos);
+  assert(baseline.find("[4294548295,5,7]")!=std::string::npos);
   for(unsigned i=0;i<4;i++) {
     s.ms=999+i*1000;
     h.append(s);

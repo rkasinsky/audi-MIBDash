@@ -4,7 +4,7 @@
 static const char PORTAL_START[] = R"HTML(<!doctype html>
 <html lang="ru"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Audi CREC · Диагностика</title>
+<title>MIBDash · Диагностика</title>
 <style>
 *{box-sizing:border-box}
 body{color-scheme:dark;background:#0d1015;color:#f5f7fc;font:16px -apple-system,BlinkMacSystemFont,Arial,sans-serif;max-width:470px;margin:auto;padding:22px 18px 36px}
@@ -25,12 +25,13 @@ summary{font-weight:600;cursor:pointer}
 summary:after{content:'+';color:#abbcd2}
 details[open] summary:after{content:'−'}
 label{display:block;margin:17px 0 6px}
-input,button{border-radius:9px;padding:13px;width:100%;font:inherit;color:#fff}
-input{background:#0d1118;border:1px solid #3d4858}
+input,select,button{border-radius:9px;padding:13px;width:100%;font:inherit;color:#fff}
+input,select{background:#0d1118;border:1px solid #3d4858}
 button{font-weight:600;border:0;background:#303a4a;cursor:pointer}
 #save{margin-top:18px;background:#c92540}
 </style>
-<header>Audi CREC <small>ESP32-C3 · 1.3.7</small></header>
+<header>MIBDash <small>)HTML";
+static const char PORTAL_FORM[] = R"HTML(</small></header>
 <section aria-label="Диагностика">
 <div class="row">vLinker · BLE <span id="state" role="status">Проверка…</span></div>
 <div class="reading"><span id="rpm">—</span> <span class="unit">об/мин</span></div>
@@ -38,8 +39,12 @@ button{font-weight:600;border:0;background:#303a4a;cursor:pointer}
 </section>
 <p>На время диагностики передача данных на приборку приостановлена.</p>
 <form method="post" action="/restart"><button>Вернуться к приборке</button></form>
-<details><summary>Настройки подключения</summary>
+<details><summary>Автомобиль и подключение</summary>
 <form method="post" action="/save">
+<label for="vehicle">Профиль автомобиля</label>
+<select id="vehicle" name="vehicle" required>)HTML";
+static const char PORTAL_WIFI[] = R"HTML(</select>
+<p>Для CDUD сначала выберите «3.0 TDI CDUD · только двигатель». Для других неизвестных двигателей начните с OBD-II. Вариант 4G требует совместимой коробки, спортдифференциала и пневмоподвески.</p>
 <label for="ssid">Wi-Fi автомобиля</label>
 <input id="ssid" name="ssid" required autocapitalize="none" spellcheck="false" value=")HTML";
 

@@ -64,7 +64,7 @@
 #include "portal_status.h"
 #include "portal_page.h"
 
-static constexpr const char* FW_VERSION = "1.3.23-esp32c3";
+static constexpr const char* FW_VERSION = "1.3.30-cdud1-esp32c3";
 
 // ESP32-C3 Super Mini pins
 static constexpr int PIN_LED = 8;   // On-board blue LED (active LOW)
@@ -131,7 +131,6 @@ static uint16_t gBleWriteChunk = 20;
 static uint8_t gTransportErrors = 0;
 static String gCachedBleAddr;
 static uint8_t gCachedBleAddrType = BLE_ADDR_PUBLIC;
-static uint32_t gLastBleAttemptMs = 0;
 
 static char gRxBuf[512];
 static size_t gRxLen = 0;
@@ -165,6 +164,13 @@ enum PollSlot : uint8_t {
 static uint32_t gNextPollMs[POLL_SLOT_COUNT] = {0};
 static uint8_t gSlowRoundRobin = 0;
 static crec::HeaderRestore gHeaderRestore;
+static crec::PromptDrain gDrain;
+static bool gHeaderRetry=false;
+static crec::BleRetry gBleRetry;
+// Selected once at boot. Configuration changes take effect after restart.
+static const crec::VehicleProfile* gVehicle=&crec::VEHICLES[0];
+static crec::IndividualPoll gIndividual;
+static uint32_t gLatePrompts=0, gMissingPrompts=0;
 static bool gSlowPending = false;
 static crec::PageLease gPageLease;
 static crec::SportPoll gSport;
@@ -174,9 +180,18 @@ static uint32_t gAuxWaitingSince=0;
 static bool gLastWasMotion=false, gFallback=false;
 static crec::OptionalGroup gHighwayGroup;
 static crec::OptionalGroup gClutchGroup;
+// Each motion layout negotiates its own tail. A six-DID temperature
+// request can still collect the pair if longer requests are unsupported.
+static crec::InputGroup gInputMotion[3];
+static crec::OptionalGroup gInputTemp;
+static bool gUseTempInputs=false;
+static crec::DriverInputs gInputs{};
+static uint32_t gInputsAt=0, gInputsGen=0;
+static bool gInputsValid=false;
 static crec::BellowsMonitor gBellowsMonitor;
 static crec::OptionalGroup gAirGroup;
 static crec::RideFilter gRideFilter;
+static bool gTraceAir=false, gAirFlagsSupported=true;
 static bool gDiffGroup=true;
 #ifndef CREC_DISABLE_HISTORY
 static bool gDriveGroup=true;
@@ -250,6 +265,10 @@ static void recordHistory(uint32_t now) {
   HistoryUpdate update{};
   update.sample = crec::logSample(gBridge, now, gPageLease.active(now), ble, wifi, confirmed);
   update.sample.drive = gDriveLog.take(now,gen,ble);
+  if (ble && gInputsValid && gInputsGen==gen && now-gInputsAt<=crec::DriverInputs::TTL_MS) {
+    update.sample.inputs=gInputs;
+    update.sample.inputAgePlusOne=uint16_t(now-gInputsAt+1U);
+  }
   IPAddress peer;
   if (confirmed && peer.fromString(gCfg.udpHost)) {
     update.access = crec::LogAccess::station(uint32_t(WiFi.localIP()), uint32_t(peer),
@@ -301,6 +320,9 @@ static void resetPollTimers() {
   }
   gSlowRoundRobin = 0;
   gHeaderRestore = {};
+  gIndividual = {};
+  gDrain={};
+  gHeaderRetry=false;
   gAuxWaitingSince = 0;
   gSport = {};
   gSlowPending = false;
@@ -308,9 +330,13 @@ static void resetPollTimers() {
   gPage=crec::PAGE_COUNT;
   gHighwayGroup={};
   gClutchGroup={};
+  for (auto& group : gInputMotion) group={};
+  gInputTemp={};
+  gUseTempInputs=gInputsValid=false;
   gBellowsMonitor={};
   gAirGroup={};
   gRideFilter={};
+  gAirFlagsSupported=true;
   gDiffGroup=true;
 #ifndef CREC_DISABLE_HISTORY
   gDriveGroup=true;
@@ -338,6 +364,7 @@ static void schedulePoll(PollSlot slot, uint32_t nowMs, uint32_t delayMs) {
 
 static void loadConfigAndCounters(int64_t& outWireSid, int32_t& outTripId) {
   gPrefs.begin("audicrec", false);
+  gVehicle=&crec::loadVehicle(gPrefs);
   gCfg.wifiSsid = gPrefs.getString("ssid", DEFAULT_MMI_WIFI_SSID);
   gCfg.wifiPass = gPrefs.getString("pass", DEFAULT_MMI_WIFI_PASS);
   gCfg.bleAddr = gPrefs.getString("ble", DEFAULT_BLE_ADDR);
@@ -371,12 +398,17 @@ static void loadConfigAndCounters(int64_t& outWireSid, int32_t& outTripId) {
   gActiveUdpPort = gCfg.udpPort;
 }
 
-static void saveWifiConfig(const String& ssid, const String& pass, const String& bleAddr) {
-  gPrefs.begin("audicrec", false);
+static bool saveWifiConfig(const String& ssid, const String& pass, const String& bleAddr,
+                           const crec::VehicleProfile* vehicle) {
+  if (!gPrefs.begin("audicrec", false)) return false;
   gPrefs.putString("ssid", ssid);
   gPrefs.putString("pass", pass);
   gPrefs.putString("ble", bleAddr);
+  bool saved=gPrefs.getString("ssid") == ssid && gPrefs.getString("pass") == pass &&
+             gPrefs.getString("ble") == bleAddr;
+  if (saved && vehicle) saved=crec::saveVehicle(gPrefs,*vehicle);
   gPrefs.end();
+  return saved;
 }
 
 // ---- Setup Portal (WPA2-protected AP "AudiCREC-Setup", never leaks saved password) ----
@@ -435,8 +467,18 @@ static void startConfigPortal(bool rotate) {
   gWebServer.on("/", HTTP_GET, []() {
     const char* passHint = gCfg.wifiPass.isEmpty() ? "Введите пароль" : "Пустое поле сохранит пароль этой сети";
     String html;
-    html.reserve(sizeof(PORTAL_START) + sizeof(PORTAL_END) + 1024);
+    html.reserve(sizeof(PORTAL_START) + sizeof(PORTAL_END) + 2048);
     html += PORTAL_START;
+    html += FW_VERSION;
+    html += PORTAL_FORM;
+    for (const auto& vehicle : crec::VEHICLES) {
+      html += "<option value=\"";
+      html += vehicle.id;
+      html += (&vehicle==gVehicle ? "\" selected>" : "\">");
+      html += htmlEscape(vehicle.label);
+      html += "</option>";
+    }
+    html += PORTAL_WIFI;
     html += htmlEscape(gCfg.wifiSsid);
     html += "\"><label for=\"pass\">Пароль Wi-Fi</label>"
             "<input id=\"pass\" name=\"pass\" type=\"password\" autocomplete=\"new-password\" value=\"\" placeholder=\"";
@@ -483,7 +525,16 @@ static void startConfigPortal(bool rotate) {
     if (pass.isEmpty() && ssid == gCfg.wifiSsid) {
       pass = gCfg.wifiPass;
     }
-    saveWifiConfig(ssid, pass, ble);
+    const String id=gWebServer.hasArg("vehicle") ? gWebServer.arg("vehicle") : gVehicle->id;
+    const auto* vehicle=crec::vehicleById(id.c_str());
+    if (!vehicle || id.length()!=std::strlen(vehicle->id)) {
+      gWebServer.send(400, "text/plain; charset=utf-8", "Неизвестный профиль автомобиля.");
+      return;
+    }
+    if (!saveWifiConfig(ssid, pass, ble, vehicle)) {
+      gWebServer.send(500, "text/plain; charset=utf-8", "Ошибка сохранения настроек. Проверьте поля и повторите.");
+      return;
+    }
     gWebServer.send(200, "text/plain; charset=utf-8", "Настройки сохранены. ESP перезапускается.");
     Serial.printf("[PORTAL] Saved SSID='%s' BLE='%s' (password redacted) -> rebooting\n",
                   ssid.c_str(), ble.c_str());
@@ -528,7 +579,7 @@ static void printBellows() {
 static void printBridgeStatus() {
   printBellows();
   if (gPortalMode) {
-    Serial.printf("[STATUS] fw=%s portal=1\n", FW_VERSION);
+    Serial.printf("[STATUS] fw=%s portal=1 profile=%s\n", FW_VERSION, gVehicle->id);
     return;
   }
   bool bleReady = false;
@@ -538,7 +589,7 @@ static void printBridgeStatus() {
 #ifndef CREC_DISABLE_HISTORY
   history = unsigned(gLogQueue != nullptr);
 #endif
-  Serial.printf("[STATUS] fw=%s wifi=%d ip=%s target=%s:%u(conf=%d) ble=%d(gen=%lu,chunk=%u) sid=%lld trip=%ld seq=%ld history=%u heapMin=%lu\n",
+  Serial.printf("[STATUS] fw=%s wifi=%d ip=%s target=%s:%u(conf=%d) ble=%d(gen=%lu,chunk=%u) sid=%lld trip=%ld seq=%ld history=%u heapMin=%lu heapNow=%lu late=%lu missing=%lu profile=%s\n",
                 FW_VERSION, static_cast<int>(WiFi.status()),
                 WiFi.localIP().toString().c_str(), gCfg.udpHost.c_str(),
                 static_cast<unsigned>(gActiveUdpPort), gMmiPortConfirmed ? 1 : 0,
@@ -546,7 +597,8 @@ static void printBridgeStatus() {
                 static_cast<unsigned>(gBleWriteChunk),
                 static_cast<long long>(gBridge.wireSid()),
                 static_cast<long>(gBridge.tripId()), static_cast<long>(gBridge.seq()),
-                history, static_cast<unsigned long>(ESP.getMinFreeHeap()));
+                history, static_cast<unsigned long>(ESP.getMinFreeHeap()),
+                (unsigned long)ESP.getFreeHeap(),(unsigned long)gLatePrompts,(unsigned long)gMissingPrompts,gVehicle->id);
 }
 
 static void serviceSerialCli() {
@@ -564,7 +616,11 @@ static void serviceSerialCli() {
       String ssid = (sp > 5) ? line.substring(5, sp) : line.substring(5);
       String pass = (sp > 5) ? line.substring(sp + 1) : "";
       ssid.trim();
-      saveWifiConfig(ssid, pass, gCfg.bleAddr);
+      if (!saveWifiConfig(ssid, pass, gCfg.bleAddr, nullptr)) {
+        Serial.println("[CLI] Failed to save configuration");
+        line="";
+        continue;
+      }
       Serial.printf("[CLI] Saved Wi-Fi SSID='%s' (password redacted). Rebooting...\n",
                     ssid.c_str());
       delay(300);
@@ -573,7 +629,11 @@ static void serviceSerialCli() {
       String mac = line.substring(4);
       mac.trim();
       if (mac.equalsIgnoreCase("AUTO")) mac = "";
-      saveWifiConfig(gCfg.wifiSsid, gCfg.wifiPass, mac);
+      if (!saveWifiConfig(gCfg.wifiSsid, gCfg.wifiPass, mac, nullptr)) {
+        Serial.println("[CLI] Failed to save configuration");
+        line="";
+        continue;
+      }
       Serial.printf("[CLI] Saved BLE='%s'. Rebooting...\n", mac.c_str());
       delay(300);
       ESP.restart();
@@ -585,10 +645,13 @@ static void serviceSerialCli() {
         startConfigPortal(rotate);
         if (gPortalMode) printPortalAccess();
       }
-    } else if (line.equalsIgnoreCase("TRACE") || line.equalsIgnoreCase("TRACE OFF")) {
-      gTraceEnabled = line.equalsIgnoreCase("TRACE");
+    } else if (line.equalsIgnoreCase("TRACE") || line.equalsIgnoreCase("TRACE AIR") ||
+               line.equalsIgnoreCase("TRACE OFF")) {
+      gTraceAir = line.equalsIgnoreCase("TRACE AIR");
+      gTraceEnabled = gTraceAir || line.equalsIgnoreCase("TRACE");
       gTraceStartMs = millis();
       Serial.println(gTraceEnabled ? "[TRACE] CMD1, trip coverage and request timings enabled for 120s" : "[TRACE] off");
+      if (gTraceAir) Serial.println("[TRACE] raw suspension flags requested");
     } else if (line.length()==11 && line.startsWith("PAGE TEST ") && !gPortalMode &&
                line[10]>='0' && line[10]<'0'+crec::PAGE_COUNT) {
       gPageLease.page=static_cast<crec::Page>(line[10]-'0');
@@ -596,7 +659,7 @@ static void serviceSerialCli() {
     } else if (line.equalsIgnoreCase("STATUS")) {
       printBridgeStatus();
     } else if (!line.isEmpty()) {
-      Serial.println("[CLI] Commands: STATUS | TRACE | TRACE OFF | WIFI <ssid> <pass> | BLE <mac|AUTO> | PORTAL | PORTAL ROTATE");
+      Serial.println("[CLI] Commands: STATUS | TRACE | TRACE AIR | TRACE OFF | WIFI <ssid> <pass> | BLE <mac|AUTO> | PORTAL | PORTAL ROTATE");
     }
     line = "";
   }
@@ -746,6 +809,8 @@ static VLinkerClientCallbacks gBleCallbacks;
 
 static void forceBleReconnect(const char* reason) {
   Serial.printf("[BLE] Reconnecting (%s)\n", reason);
+  if (traceActive()) Serial.printf("[LINK] reconnect reason=%s free=%lu\n",
+      reason,(unsigned long)ESP.getFreeHeap());
   portENTER_CRITICAL(&gBleMux);
   gBleGen++;
   gBleReady = false;
@@ -765,7 +830,7 @@ static bool transportError(uint32_t gen) {
 static bool exchangeCmd(const char* cmd, char* replyOut, size_t replyCap, uint32_t expectedGen,
                         uint32_t timeoutMs = ELM_TIMEOUT_MS) {
   if (replyOut && replyCap > 0) replyOut[0] = '\0';
-  if (!isBleGenLive(expectedGen) || !gWriteChar || !replyOut || replyCap == 0) return false;
+  if (gDrain.pending || !isBleGenLive(expectedGen) || !gWriteChar || !replyOut || replyCap == 0) return false;
 
   portENTER_CRITICAL(&gBleMux);
   gRxLen = 0;
@@ -798,6 +863,7 @@ static bool exchangeCmd(const char* cmd, char* replyOut, size_t replyCap, uint32
   }
 
   if (xSemaphoreTake(gRxSem, pdMS_TO_TICKS(timeoutMs)) != pdTRUE) {
+    gDrain.timeout(expectedGen,started);
     if (traceActive()) Serial.printf("[POLL] %s timeout %lu ms\n",cmd,(unsigned long)(millis()-started));
     return transportError(expectedGen);
   }
@@ -822,6 +888,12 @@ static bool exchangeCmd(const char* cmd, char* replyOut, size_t replyCap, uint32
   gTransportErrors = 0;
   if (traceActive()) Serial.printf("[POLL] %s %lu ms\n",cmd,(unsigned long)(millis()-started));
   return true;
+}
+
+// The BLE callback gives the semaphore at the final prompt or disconnect.
+// Discard the expired response without parsing it as a new command's OK.
+static bool takeLatePrompt() {
+  return xSemaphoreTake(gRxSem,0)==pdTRUE;
 }
 
 static bool exchangeAtOk(const char* cmd, uint32_t gen, uint32_t timeoutMs = ELM_TIMEOUT_MS) {
@@ -863,7 +935,26 @@ static bool selectUdsHeader(const char* tx, const char* rx, bool& usedFc, uint32
 // Keep the physical engine address for Mode 01, UDS and the portal RPM test.
 static bool restoreObdHeader(bool usedFc, uint32_t gen, uint32_t deadlineMs) {
   return gHeaderRestore.run(usedFc, gen, deadlineMs, []() { return uint32_t(millis()); },
-      [gen](const char* cmd, uint32_t wait) { return exchangeAtOk(cmd, gen, wait); });
+      [gen](const char* cmd, uint32_t wait) { return exchangeAtOk(cmd, gen, wait); },
+      gVehicle->engine.headers);
+}
+
+static bool transportReady(uint32_t gen) {
+  if (!gDrain.pending) return true;
+  const bool prompt=takeLatePrompt();
+  if (!isBleGenLive(gen)) return false;
+  switch (gDrain.poll(gen,millis(),prompt)) {
+    case crec::PromptDrain::Drained:
+      ++gLatePrompts;
+      if (traceActive()) Serial.println("[LINK] late prompt discarded");
+      return true;
+    case crec::PromptDrain::Restart:
+      ++gMissingPrompts;
+      forceBleReconnect("ELM prompt missing after timeout");
+      return false;
+    default:
+      return false;
+  }
 }
 
 static bool isVLinkerDevice(BLEAdvertisedDevice& dev) {
@@ -1017,6 +1108,7 @@ static bool connectVLinker() {
   Serial.printf("[BLE] Short interval request rc=%d\n",intervalRc);
 #endif
 
+  gDrain={};  // New BLE connection. Never inherit a stale prompt deadline.
   // Strict ATZ + AT config verification
   char reply[128] = {0};
   if (!exchangeCmd("ATZ", reply, sizeof(reply), gen, ELM_INIT_TIMEOUT_MS)) {
@@ -1033,8 +1125,8 @@ static bool connectVLinker() {
   }
   delay(200);
 
-  static const char* const INIT_OK_CMDS[] = {"ATE0", "ATL0", "ATS0", "ATH0", "ATCAF1", "ATSP6",
-                                             crec::ENGINE_TX, crec::ENGINE_RX};
+  const char* const INIT_OK_CMDS[] = {"ATE0", "ATL0", "ATS0", "ATH0", "ATCAF1", "ATSP6",
+                                             gVehicle->engine.headers.tx, gVehicle->engine.headers.rx};
   for (size_t i = 0; i < sizeof(INIT_OK_CMDS) / sizeof(INIT_OK_CMDS[0]); ++i) {
     if (!exchangeAtOk(INIT_OK_CMDS[i], gen, ELM_INIT_TIMEOUT_MS)) {
       Serial.printf("[BLE] Init command %s did not return OK\n", INIT_OK_CMDS[i]);
@@ -1085,6 +1177,10 @@ static void portalBleTask(void*) {
       continue;
     }
 
+    if (!transportReady(gen)) {
+      delay(20);
+      continue;
+    }
     if (gNeedObdReset) {
       if (!restoreObdHeader(true, gen, millis() + TICK_BUDGET_MS)) {
         forceBleReconnect("portal header reset failed");
@@ -1095,7 +1191,10 @@ static void portalBleTask(void*) {
     const uint32_t start = millis();
     char reply[256] = {};
     int32_t rpm = -1;
-    if (!exchangeCmd("010C", reply, sizeof(reply), gen) || !crec::decodeMode01Rpm(reply, rpm))
+    const auto& channel=gVehicle->engine.reads[0];
+    char cmd[7];
+    if (!crec::engineCommand(channel,cmd) || !exchangeCmd(cmd,reply,sizeof(reply),gen) ||
+        !crec::decodeEngineRead(channel,reply,rpm))
       rpm = -1;
     const uint32_t now = millis();
     portENTER_CRITICAL(&gBleMux);
@@ -1134,7 +1233,7 @@ static void flushMmiFrames(uint32_t expectedGen) {
 }
 
 static bool canContinueTick(uint32_t gen, uint32_t deadlineMs, uint32_t reserveMs = RESTORE_RESERVE_MS) {
-  return isBleGenLive(gen) &&
+  return !gDrain.pending && isBleGenLive(gen) &&
          crec::remainingBudgetMs(millis(), deadlineMs, reserveMs, ELM_TIMEOUT_MS) >= 120U;
 }
 
@@ -1153,7 +1252,9 @@ static void publishBoost(float mapKpa, uint32_t t) {
 }
 
 static bool slowDue(uint32_t now) {
-  return pollDue(POLL_TCU,now) || pollDue(POLL_DIFF,now) || pollDue(POLL_AIR,now);
+  return (gVehicle->dl501 && pollDue(POLL_TCU,now)) ||
+         (gVehicle->sportDiff && pollDue(POLL_DIFF,now)) ||
+         (gVehicle->airSuspension && pollDue(POLL_AIR,now));
 }
 
 // Called only on an already successful 7E1/7E9 visit. TEMPS keeps
@@ -1220,7 +1321,7 @@ static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile
   uint32_t nowMs = millis();
   for (uint8_t step = 0; step < 3; ++step) {
     uint8_t which = static_cast<uint8_t>((gSlowRoundRobin + step) % 3);
-    if (which == 0 && pollDue(POLL_TCU, nowMs)) {
+    if (which == 0 && gVehicle->dl501 && pollDue(POLL_TCU, nowMs)) {
       gSlowRoundRobin = 1;
       bool fc = false;
       // A missed visit can otherwise leave ATF stale for another full
@@ -1249,7 +1350,7 @@ static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile
         schedulePoll(POLL_TCU, millis(), retryMs);
       }
       break;
-    } else if (which == 1 && pollDue(POLL_DIFF, nowMs)) {
+    } else if (which == 1 && gVehicle->sportDiff && pollDue(POLL_DIFF, nowMs)) {
       gSlowRoundRobin = 2;
       bool fc = false;
       const bool grouped = profile && gDiffGroup;
@@ -1288,7 +1389,7 @@ static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile
         schedulePoll(POLL_DIFF, millis(), 6000U);
       }
       break;
-    } else if (which == 2 && pollDue(POLL_AIR, nowMs)) {
+    } else if (which == 2 && gVehicle->airSuspension && pollDue(POLL_AIR, nowMs)) {
       gSlowRoundRobin = 0;
       bool fc = false;
       if (selectUdsHeader("755", "7BF", fc, gen, deadlineMs, false)) {
@@ -1310,6 +1411,7 @@ static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile
             if (traceActive()) Serial.println("[AIR] using single requests");
           }
         }
+        bool traceFlags=gotAny && gTraceAir && gAirFlagsSupported;
         if (!gotAny) {
           gBellowsMonitor={};
           gBridge.setOptional(crec::SIG_AIR_LOW,INT32_MIN,millis());
@@ -1337,9 +1439,24 @@ static void pollSecondary(uint32_t gen, uint32_t deadlineMs, const crec::Profile
           gBellowsLast=millis();
           gBellowsValid=exchangeCmd(crec::BELLOWS_QUERY,reply,sizeof(reply),gen,400U) &&
               isBleGenLive(gen) && crec::parseBellows(reply,gBellows);
+          traceFlags=traceFlags && gBellowsValid;
           const int32_t lowMask=gBellowsMonitor.update(gBellowsValid ? gBellows : nullptr,gBellowsLast);
           gBridge.setOptional(crec::SIG_AIR_LOW,lowMask,millis());
           if (traceActive()) printBellows();
+        }
+        // Optional observation only. Keep the header restore budget and never
+        // substitute a candidate flag for a pressure or compressor reading.
+        if (traceFlags && traceActive() && isBleGenLive(gen) &&
+            crec::remainingBudgetMs(millis(),deadlineMs,RESTORE_RESERVE_MS,500U)>=450U) {
+          uint8_t a=0, b=0;
+          if (exchangeCmd(crec::AIR_FLAGS_QUERY,reply,sizeof(reply),gen,400U) &&
+              isBleGenLive(gen) && crec::parseAirFlags(reply,a,b)) {
+            Serial.printf("[AIR] ms=%lu 2B89=%02X 2BAF=%02X\n",
+                          (unsigned long)millis(),unsigned(a),unsigned(b));
+          } else {
+            gAirFlagsSupported=false;
+            Serial.println("[AIR] flags unavailable until reconnect");
+          }
         }
         schedulePoll(POLL_AIR, millis(), gotAny ? (profile ? profile->air : 12000U) : 6000U);
         if (isBleGenLive(gen) && !restoreObdHeader(fc, gen, deadlineMs)) gNeedObdReset = true;
@@ -1423,10 +1540,31 @@ static void pollSport(uint32_t gen, uint32_t start, uint8_t extra) {
 
 static void pollKnock(uint32_t gen, uint32_t start, uint32_t period,
                       char* reply, size_t capacity) {
-  if (exchangeCmd("22200A200B200C200D200E200F",reply,capacity,gen) &&
+  if (exchangeCmd(crec::KNOCK_QUERY,reply,capacity,gen) &&
       isBleGenLive(gen) && gBridge.updateKnock(reply,millis())) {
     schedulePoll(POLL_KNOCK,start,period);
   } else schedulePoll(POLL_KNOCK,millis(),600U);
+}
+
+static bool logInputs() {
+#ifndef CREC_DISABLE_HISTORY
+  if (gLogQueue) return true;
+#endif
+  return traceActive();
+}
+
+static void recordInputs(crec::DriverInputs pair, uint32_t gen, uint32_t now, bool fast) {
+  gInputs=pair;
+  gInputsAt=now;
+  gInputsGen=gen;
+  gInputsValid=true;
+  if (traceActive()) {
+    const unsigned p=crec::DriverInputs::tenthsPct(pair.pedal);
+    const unsigned t=crec::DriverInputs::tenthsPct(pair.throttle);
+    Serial.printf("[INPUT] ms=%lu group=%s pedal_d_pct=%u.%u throttle_pct=%u.%u raw=%02X%02X\n",
+        (unsigned long)now,fast?"motion":"temp",p/10,p%10,t/10,t%10,
+        unsigned(pair.pedal),unsigned(pair.throttle));
+  }
 }
 
 // One group per turn. Return to the Wi-Fi and button handlers between groups.
@@ -1557,14 +1695,30 @@ static bool groupTick(uint32_t gen) {
     const bool clutch = (page==crec::SPORT || page==crec::AIR) && gClutchGroup.available(start);
     const crec::MotionGroup group=highway ? crec::MotionGroup::Highway :
         clutch ? crec::MotionGroup::Clutch : crec::MotionGroup::Base;
-    if (exchangeCmd(crec::motionQuery(group), reply, sizeof(reply), gen) &&
-        crec::parseMotion(reply,v,group) && isBleGenLive(gen)) {
+    auto& inputGroup=gInputMotion[unsigned(group)];
+    const bool inputs=logInputs() && inputGroup.available();
+    gUseTempInputs=inputGroup.disabled();
+    const char* query=crec::motionQuery(group);
+    char extended[35];
+    if (inputs) {
+      std::snprintf(extended,sizeof(extended),"%sF449F411",query);
+      query=extended;
+    }
+    crec::DriverInputs pair{};
+    const bool received=exchangeCmd(query, reply, sizeof(reply), gen);
+    const bool parsed=received && crec::parseMotion(reply,v,group,inputs ? &pair : nullptr);
+    if (parsed && isBleGenLive(gen)) {
       gMotionErrors=0;
       if (clutch) gClutchGroup.accepted();
       if (highway) gHighwayGroup.accepted();
       uint32_t t=millis();
+      if (inputs) {
+        inputGroup.accepted();
+        recordInputs(pair,gen,t,true);
+      } else inputGroup.baseAccepted();
       gBridge.setSample(crec::SIG_RPM,v.rpm,t);
       gLastEngineReplyMs = t;
+      gBleRetry.engineReply();
       gBridge.noteRpmMax(v.rpm);
       gBridge.setSample(crec::SIG_RAIL,v.railBar,t);
       const bool paired = gBridge.updateMotion(v.speed,v.fuelClph / 100.0,t);
@@ -1577,6 +1731,16 @@ static bool groupTick(uint32_t gen) {
       if (!paired && traceActive())
         Serial.printf("[SPEED] rejected %ld km/h at %lu\n",(long)v.speed,(unsigned long)t);
       publishBoost(v.mapDeciKpa*0.1f,t);
+    } else if (inputs) {
+      // The failed extension does not prove that clutch or injection failed.
+      inputGroup.rejected();
+      gInputsValid=false;
+      gUseTempInputs=inputGroup.disabled();
+      gMotionClock={};
+      gLastWasMotion=false;
+      if (traceActive()) Serial.printf("[INPUT] motion extension rejected reason=%s next=%s\n",
+          !received ? "transport" : !parsed ? "response" : "disconnect",
+          inputGroup.disabled() ? "temp" : "base");
     } else if (highway || clutch) {
       // Give the baseline group its normal error budget on the next tick.
       auto& extension = clutch ? gClutchGroup : gHighwayGroup;
@@ -1598,15 +1762,27 @@ static bool groupTick(uint32_t gen) {
   if (temperatures) {
     gTemperatureClock.start(start,profile.temperatures);
     crec::TemperatureSample v;
-    if (exchangeCmd(crec::TEMP_QUERY, reply, sizeof(reply), gen) &&
-        crec::parseTemperatures(reply,v) && isBleGenLive(gen)) {
+    const bool inputs=logInputs() && gUseTempInputs && gInputTemp.available(start);
+    const char* query=inputs ? "22202FF405F477F442F449F411" : crec::TEMP_QUERY;
+    crec::DriverInputs pair{};
+    if (exchangeCmd(query, reply, sizeof(reply), gen) &&
+        crec::parseTemperatures(reply,v,inputs ? &pair : nullptr) && isBleGenLive(gen)) {
       gTempErrors=0;
       uint32_t t=millis();
+      if (inputs) {
+        gInputTemp.accepted();
+        recordInputs(pair,gen,t,false);
+      }
       gBridge.setSample(crec::SIG_OIL,v.oil,t);
       gBridge.noteOilMax(v.oil);
       gBridge.setSample(crec::SIG_COOL,v.coolant,t);
       gBridge.updateIntake(v.intake1,v.intake2,t);
       gBridge.setSample(crec::SIG_VOLT,v.centivolts,t);
+    } else if (inputs) {
+      gInputTemp.rejected(millis());
+      gInputsValid=false;
+      gTemperatureClock={};
+      if (traceActive()) Serial.println("[INPUT] temperature extension rejected");
     } else if (++gTempErrors>=2) {
       groupFallback("temperature");
     }
@@ -1629,7 +1805,54 @@ static bool groupTick(uint32_t gen) {
   return true;
 }
 
-// ---- Main CREC Stage 2 Polling Cycle ----
+// Single reads for profiles without a validated grouped engine layout.
+// No CREC fallback, estimated fuel, sport probes or implicit extra ECUs.
+static void pollIndividual(uint32_t gen, uint32_t nowMs) {
+  const auto& engine=gVehicle->engine;
+  const auto page=gPageLease.active(nowMs);
+  const auto& profile=crec::PROFILES[page];
+  if (gPage!=page) {
+    gPage=page;
+    if (traceActive()) Serial.printf("[PAGE] %u individual\n",unsigned(page));
+  }
+  const bool cdud=&engine==&crec::CDUD_ENGINE;
+  const bool trace=cdud && traceActive();
+  const int index=gIndividual.next(engine,nowMs,trace);
+  // Only visit another controller immediately after fresh motion samples.
+  if (slowDue(nowMs) && pollDue(POLL_AUX,nowMs) &&
+      gBridge.ageMs(crec::SIG_SPD,nowMs)<650U && gBridge.ageMs(crec::SIG_RPM,nowMs)<650U) {
+    pollSecondary(gen,nowMs+TICK_BUDGET_MS,&profile);
+    schedulePoll(POLL_AUX,millis(),1200U);
+  } else if (index>=0) {
+    const auto& channel=engine.reads[index];
+    char cmd[7]={}, reply[96];
+    uint16_t bits=0;
+    int32_t value=0;
+    const bool decoded=crec::engineCommand(channel,cmd) &&
+        exchangeCmd(cmd,reply,sizeof(reply),gen) && isBleGenLive(gen) &&
+        crec::decodeEngineRead(channel,reply,value,&bits);
+    const uint32_t t=millis();
+    const bool valid=decoded && (!cdud || crec::cdudAccepts(channel,value,bits));
+    const bool ok=valid && (channel.traceOnly() ||
+                           crec::publishEngineRead(gBridge,channel.signal,value,t));
+    // Only log the validated payload width. Never print raw adapter strings.
+    if (trace) {
+      if (decoded)
+        Serial.printf("[CDUD] ms=%lu q=%s raw=%0*X value=%ld result=%s\\n",
+                      (unsigned long)t,cmd,int(channel.bytes)*2,unsigned(bits),(long)value,
+                      !ok ? "rejected" : channel.traceOnly() ? "trace" : "sent");
+      else Serial.printf("[CDUD] ms=%lu q=%s result=unavailable\\n",(unsigned long)t,cmd);
+    }
+    gIndividual.finish(engine,index,t,ok);
+    if (ok && (channel.signal==crec::SIG_RPM || channel.signal==crec::SIG_SPD)) {
+      gLastEngineReplyMs=t;
+      gBleRetry.engineReply();
+    }
+  }
+  flushMmiFrames(gen);
+}
+
+// ---- Main polling cycle ----
 
 static void pollCarTick() {
   bool ready = false;
@@ -1637,6 +1860,7 @@ static void pollCarTick() {
   getBleState(ready, gen);
   if (!ready) return;
 
+  if (!transportReady(gen)) return;
   const uint32_t tickStartMs = millis();
   // An ELM prompt or AT OK proves only the BLE path. If all primary
   // engine reads fail (including repeated NO DATA), restart this session.
@@ -1651,14 +1875,25 @@ static void pollCarTick() {
 
   if (gNeedObdReset) {
     if (!restoreObdHeader(true, gen, deadlineMs)) {
-      forceBleReconnect("OBD header restore failed");
+      // The first recovery turn can itself time out. Retry the full
+      // engine header once, only if the expired prompt actually arrives.
+      if (gDrain.pending && !gHeaderRetry) {
+        gHeaderRetry=true;
+        return;
+      }
+      if (isBleGenLive(gen)) forceBleReconnect("OBD header restore failed");
       return;
     }
+    gHeaderRetry=false;
     gNeedObdReset = false;
     flushMmiFrames(gen);
     return;
   }
 
+  if (gVehicle->engine.reader==crec::Reader::Individual) {
+    pollIndividual(gen,tickStartMs);
+    return;
+  }
   if (groupTick(gen)) return;
   // Leave the single-query fallback budget for essential signals. Any
   // previous lambda value expires on both ends without being refreshed.
@@ -1673,6 +1908,7 @@ static void pollCarTick() {
       uint32_t t = millis();
       gBridge.setSample(crec::SIG_RPM, rpm, t);
       gLastEngineReplyMs = t;
+      gBleRetry.engineReply();
       gBridge.noteRpmMax(rpm);
       schedulePoll(POLL_RPM, t, 300U);
     } else {
@@ -1686,6 +1922,7 @@ static void pollCarTick() {
         crec::decodeMode01Speed(reply, spd)) {
       uint32_t t = millis();
       gLastEngineReplyMs = t;
+      gBleRetry.engineReply();
       if (!gBridge.updateSpeed(spd, t) && traceActive())
         Serial.printf("[SPEED] rejected %ld km/h at %lu\n",(long)spd,(unsigned long)t);
       schedulePoll(POLL_SPD, t, 500U);
@@ -1813,7 +2050,7 @@ static void pollCarTick() {
       }
     }
     if (doKnock && canContinueTick(gen, deadlineMs)) {
-      if (exchangeBounded("22200A200B200C200D200E200F", reply, sizeof(reply), gen, deadlineMs) &&
+      if (exchangeBounded(crec::KNOCK_QUERY, reply, sizeof(reply), gen, deadlineMs) &&
           isBleGenLive(gen) && gBridge.updateKnock(reply, millis())) {
         schedulePoll(POLL_KNOCK, millis(), 1200U);
       } else {
@@ -1939,8 +2176,9 @@ void loop() {
       delay(20);
       return;
     }
-    if (gLastBleAttemptMs == 0 || (nowMs - gLastBleAttemptMs) >= 3500U) {
-      gLastBleAttemptMs = nowMs;
+    if (gBleRetry.begin(nowMs,gWifiWasConnected)) {
+      if (traceActive()) Serial.printf("[LINK] scan interval_ms=%lu free=%lu\n",
+          (unsigned long)gBleRetry.interval(gWifiWasConnected),(unsigned long)ESP.getFreeHeap());
       connectVLinker();
     }
     delay(40);

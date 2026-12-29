@@ -1,3 +1,5 @@
+> **[CDUD test branch](../CDUD.md)** · The grouped engine requests below apply to the CREC profile. This branch exports ESP history as CREC4 with an optional paired pedal/throttle field. Use the matching tools/esp_log.py. USB CDUD samples are separate.
+
 [Overview](../README.md) · [Build guide](build.md) · [Bluetooth](bluetooth.md)
 
 # Telemetry and page selection

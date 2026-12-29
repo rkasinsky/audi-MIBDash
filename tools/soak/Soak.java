@@ -17,6 +17,9 @@ public class Soak {
         noLink++;
     }
     public static void main(String[] args) throws Exception {
+        String mode=args.length>1 ? args[1] : "soak";
+        boolean individual=mode.startsWith("obd") || mode.startsWith("cdud");
+        boolean partial=mode.endsWith("Partial");
         if(Root.R==null)throw new AssertionError("simulator required");
         Sim.view=new JPanel();
         Screen screen=Screen.load();
@@ -51,6 +54,11 @@ public class Soak {
                         missing=true;previous=null;
                     }else{
                         assert Obd.linkAlive();
+                        if(individual) {
+                            assert Obd.get(Obd.RAIL)==Trip.NONE && Obd.get(Obd.KNK)==Trip.NONE;
+                            if(partial) assert Obd.get(Obd.FUEL)==Trip.NONE && Obd.get(Obd.OIL)==Trip.NONE;
+                            if(!mode.endsWith("4g")) assert Obd.get(Obd.GBX)==Trip.NONE;
+                        }
                         if(missing){recover++;missing=false;}
                         samples++;
                         if(samples%97==0 && previous!=null) {
@@ -89,10 +97,10 @@ public class Soak {
                 if(++steps%50000==0)System.out.println("h="+elapsed/3600000+" samples="+samples+" frames="+frames+" disc="+disc);
             }
         }
-        assert samples>0 && trips>0 && lastDist>0 && lastFuel>0;
-        assert noLink>0 && recover>0 && blackout>0 && disc>0 && duplicates>0;
+        assert samples>0 && trips>0 && lastDist>0 && (partial ? lastFuel==-1 : lastFuel>0);
+        assert noLink>0 && recover>0 && blackout>0 && (individual ? disc==0 : disc>0) && duplicates>0;
         for (int i=1;i<6;i++)assert out[i]>50;
-        System.out.println("seconds="+((BenchTime.now-base)/1000)+" cmd="+samples+" trips="+trips+
+        System.out.println(mode+" seconds="+((BenchTime.now-base)/1000)+" cmd="+samples+" trips="+trips+
             " unmatchedTrips="+ignoredTrips+" screenFrames="+frames+" pages="+Arrays.toString(out)+
             " bleDisconnects="+disc+" wifiGaps="+blackout+" lossChecks="+noLink+
             " recoveries="+recover+" oldSeqRejected="+duplicates+" metres="+lastDist+" ml="+lastFuel);

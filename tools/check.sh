@@ -8,6 +8,9 @@ c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audi_crec_esp32c3 \
   firmware/tests/test_crec_protocol.cpp -o "$temp/protocol"
 "$temp/protocol"
 c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audi_crec_esp32c3 \
+  firmware/tests/test_engine_profiles.cpp -o "$temp/profiles"
+"$temp/profiles"
+c++ -std=c++17 -Wall -Wextra -Werror -Ifirmware/audi_crec_esp32c3 \
   firmware/tests/test_history.cpp -o "$temp/history"
 "$temp/history"
 node firmware/tests/test_portal.mjs

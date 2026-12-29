@@ -1,3 +1,5 @@
+> **[3.0 TDI CDUD · инструкция для теста](CDUD.md)** · ESP-only test branch. Select the CDUD profile in the ESP portal. The gallery below shows the original CREC layout.
+
 <div align="center">
 
 <picture>
@@ -8,7 +10,7 @@
 
 **Live telemetry on the factory Audi A6 / A7 C7.5 cluster**
 
-<a href="CHANGELOG.md"><img src="docs/art/mmi.svg" alt="MMI patch 1.6.4"></a> <a href="firmware/audi_crec_esp32c3/"><img src="docs/art/esp.svg" alt="ESP32 firmware 1.3.23"></a> <a href="LICENSE.md"><img src="docs/art/terms.svg" alt="Separate component licenses"></a>
+<a href="CHANGELOG.md"><img src="docs/art/mmi.svg" alt="MMI patch 1.6.4"></a> <a href="firmware/audi_crec_esp32c3/"><img src="docs/art/esp.svg" alt="ESP32 firmware 1.3.30-cdud1"></a> <a href="LICENSE.md"><img src="docs/art/terms.svg" alt="Separate component licenses"></a>
 
 [Русский](docs/README.md) · [Installation](INSTALL.md) · [Build from source](docs/build.md) · [Compatibility](docs/compatibility.md) · [Roadmap](ROADMAP.md)
 
@@ -18,7 +20,7 @@ Simulator 1.6.2 · Sample data · [Close-up](docs/screens/tour.gif) · [Still fr
 
 This adaptation of [MIBDash](https://github.com/L0r3kp/MIBDash) targets the 3.0 TFSI CREC. It puts five views in the cluster’s **NAV** tab. The steering wheel roller changes pages. Once configured, the ESP32-C3 handles the diagnostic connection without a phone.
 
-[**Release candidate 1.6.4-rc.1**](CHANGELOG.md) · MIBDash patch 1.6.4 and ESP32-C3 firmware 1.3.23. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
+[**Test branch · CDUD**](CDUD.md) · MIBDash patch 1.6.4 and ESP32-C3 firmware 1.3.30-cdud1. The repository contains code, tests and build tools. It does not include an Audi firmware image, an SD installer or a CarPlay modification.
 
 ### Where is the MMI application?
 

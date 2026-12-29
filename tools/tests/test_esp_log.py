@@ -66,3 +66,21 @@ class EspLogTests(unittest.TestCase):
                 decode(log(bad))
         with self.assertRaises(ValueError):
             decode(log("600").replace(b",3,7]", b",3,2]"))
+
+    def test_driver_inputs(self):
+        def log(pair, row=SAMPLE):
+            return packet(row + ",-," + pair).replace(b"CREC1", b"CREC4").replace(
+                b"rail\n", b"rail,drive,inputs\n")
+        for item, expected in (("2620@50", ("14.9", "12.55", "50")),
+                               ("00FF@3000", ("0.0", "100.0", "3000")), ("-", ("", "", ""))):
+            stream = StringIO()
+            write_csv(decode(log(item)), stream)
+            rec = next(csv.DictReader(StringIO(stream.getvalue())))
+            self.assertEqual((rec["pedal_d_pct"], rec["throttle_pct"], rec["inputs_age_ms"]), expected)
+        for bad in ("262@0", "2620@3001", "zz00@0", "", "2620", "2620@-1"):
+            with self.assertRaises(ValueError):
+                decode(log(bad))
+        for bad in (log("2620@0", GAP), log("-").replace(b"CREC4", b"CREC3"),
+                    log("-").replace(b",inputs", b""), log("-").replace(b",-,-\n", b",-\n")):
+            with self.assertRaises(ValueError):
+                decode(bad)

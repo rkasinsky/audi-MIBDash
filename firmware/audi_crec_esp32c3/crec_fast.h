@@ -1,20 +1,54 @@
 #pragma once
 
-#include "crec_protocol.h"
+#include "engine_profiles.h"
 #include "crec_sport.h"
 
 namespace crec {
-// Tested on CREC Simos 16 with physical addressing 7E0/7E8.
-// No partial publication: all DIDs and the response length must match.
-static constexpr const char* FAST_QUERY = "22F40C202AF423F40D204C";
-// HIGHWAY trial: append a single field without an extra ELM transaction.
-static constexpr const char* HIGHWAY_QUERY = "22F40C202AF423F40D204C2097";
-// Optional sixth DID on SPORT and STAGE 2. Never combine it with HIGHWAY's 2097.
-static constexpr const char* CLUTCH_QUERY = "22F40C202AF423F40D204C46E3";
-static constexpr const char* TEMP_QUERY = "22202FF405F477F442";
-static constexpr const char* ENGINE_TX = "ATSH 7E0";
-static constexpr const char* ENGINE_RX = "ATCRA 7E8";
 enum Page : uint8_t { BACKGROUND, SPORT, HIGHWAY, ENGINE, AIR, START, PAGE_COUNT };
+
+// A timed-out command still owns the ELM prompt. Only a prompt on the
+// same BLE connection can end the drain without a reconnect.
+struct PromptDrain {
+  enum Result { Ready, Waiting, Drained, Restart };
+  // Wall time from the original send, including a possibly shortened
+  // timeout at the end of a scheduler turn. No blocking sleeps.
+  static constexpr uint32_t LIMIT_MS=2250;
+  bool pending=false;
+  uint32_t gen=0, since=0;
+  void timeout(uint32_t generation, uint32_t sent) {
+    pending=true;
+    gen=generation;
+    since=sent;
+  }
+  Result poll(uint32_t generation, uint32_t now, bool prompt) {
+    if (!pending) return Ready;
+    if (generation!=gen || now-since>=LIMIT_MS) return Restart;
+    if (!prompt) return Waiting;
+    pending=false;
+    return Drained;
+  }
+};
+
+// A powered USB board can outlive both the hotspot and engine ECU.
+// Keep the active-car cadence. Back off only while both are absent.
+struct BleRetry {
+  uint32_t last=0;
+  uint8_t misses=0;
+  bool tried=false;
+  void engineReply() { misses=0; }
+  uint32_t interval(bool wifi) const {
+    if (wifi || misses<2) return 3500U;
+    return 7500U << (misses-2);  // 7.5, 15, 30, 60 s
+  }
+  bool begin(uint32_t now, bool wifi) {
+    if (wifi) misses=0;
+    if (tried && now-last<interval(wifi)) return false;
+    tried=true;
+    last=now;
+    if (!wifi && misses<5) ++misses;
+    return true;
+  }
+};
 
 // The caller blocks all ECU polls until the entire restore succeeds. Only a
 // time-budget stop *before* a command may reuse earlier OKs on the next tick.
@@ -22,8 +56,9 @@ enum Page : uint8_t { BACKGROUND, SPORT, HIGHWAY, ENGINE, AIR, START, PAGE_COUNT
 class HeaderRestore {
  public:
   template<class Clock, class Send>
-  bool run(bool usedFc, uint32_t gen, uint32_t deadline, Clock clock, Send send) {
-    const char* commands[] = {"ATFCSM 0", ENGINE_TX, ENGINE_RX};
+  bool run(bool usedFc, uint32_t gen, uint32_t deadline, Clock clock, Send send,
+           EngineHeaders headers=ENGINE_7E0) {
+    const char* commands[] = {"ATFCSM 0", headers.tx, headers.rx};
     unsigned step = usedFc ? 0 : 1;
     if (pending_ && gen == generation_ && clock() - pausedAt_ < 1000U)
       step = pending_;
@@ -112,16 +147,23 @@ static inline int32_t rideLevel(uint8_t selection, uint8_t front, uint8_t rear) 
 }
 
 // Both axle readings can move in opposite directions on the road.
-// Require repeated Normal selection. At rest, check both axles for stability.
+// Only relax limits after repeated selection. At rest check axle stability.
 // Never carry a level forward or manufacture the unverified third position.
 struct RideFilter {
   uint8_t previous = 0, lastFront = 0, lastRear = 0;
+  bool normalConfirmed = false;
+  bool normalEstablished = false;
+  uint32_t lastNormalMs = 0;
   uint32_t lastMs = 0;
   int32_t observe(uint8_t selection, uint8_t front, uint8_t rear,
                   int32_t speed, uint32_t now) {
     const bool steady = previous == selection && now-lastMs <= 30000U;
+    const bool wasNormal = steady && normalConfirmed;
+    const bool recentNormal = steady && normalEstablished && now-lastNormalMs<=45000U;
+    normalEstablished=false;
+    normalConfirmed=false;
     const bool settled = speed>=0 && speed<6 && now-lastMs>=3000U &&
-        front>=180 && front<=193 && rear>=180 && rear<=193 &&
+        front>=179 && front<=193 && rear>=179 && rear<=193 &&
         front+2>=lastFront && front<=lastFront+2 &&
         rear+2>=lastRear && rear<=lastRear+2;
     lastFront=front;
@@ -129,11 +171,37 @@ struct RideFilter {
     previous = selection;
     lastMs = now;
     const int32_t strict = rideLevel(selection,front,rear);
-    if (strict != INT32_MIN || selection != 2 || !steady || (speed<6 && !settled)) return strict;
     const int sum = int(front)+rear;
     const int delta = int(front)-rear;
-    if (front >= 176 && front <= 196 && rear >= 176 && rear <= 196 &&
-        delta >= -12 && delta <= 12 && sum >= 2*182 && sum <= 2*191) return 2;
+    const bool normalPair = front>=176 && front<=196 && rear>=176 && rear<=196 &&
+        delta>=-12 && delta<=12 && sum>=2*182 && sum<=2*191;
+    if (strict==2 || (selection==2 && steady && normalPair && (speed>=6 || settled))) {
+      normalEstablished=wasNormal || recentNormal;
+      normalConfirmed=true;
+      lastNormalMs=now;
+      return 2;
+    }
+    if (strict != INT32_MIN || !steady || speed<0) return strict;
+    // Repeated low selection in motion. The lower axle may dip below
+    // its static window. Keep both readings close and below Normal.
+    if (selection==1 && speed>=6 && front>=170 && front<=182 &&
+        rear>=170 && rear<=182 && delta>=-8 && delta<=8 &&
+        sum>=2*172 && sum<=2*181) return 1;
+    if (selection!=2) return INT32_MIN;
+    // After two good Normal pairs tolerate brief pitch at crawl speed or
+    // a small dip on the road. Never refresh the 45 s window from a dip.
+    if (recentNormal && ((speed<6 && normalPair && front>=179 && rear>=179 &&
+                          front<=193 && rear<=193 && delta>=-10 && delta<=10) ||
+                         (speed>=6 && sum>=2*180 && sum<2*182 &&
+                          delta>=-8 && delta<=8))) {
+      normalEstablished=true;
+      return 2;
+    }
+    // Allow one marginal pair after a confirmed Normal reading. Both
+    // current heights must be near the lower edge and agree with each other.
+    // A marginal pair cannot qualify another one or override a level change.
+    const int limit = speed>=6 ? 8 : 2;
+    if (wasNormal && sum>=2*181 && sum<2*182 && delta>=-limit && delta<=limit) return 2;
     return INT32_MIN;
   }
 };
@@ -151,6 +219,16 @@ static inline bool decodeDiffGroup(const char* reply, int32_t& hotter) {
 
 static constexpr const char* AIR_QUERY = "222BAE2B842B942B8E2B90";
 static constexpr const char* BELLOWS_QUERY = "222BB02BB12BB22BB3";
+// Unidentified block 34 flags. Only expose raw bytes to a USB trace.
+static constexpr const char* AIR_FLAGS_QUERY = "222B892BAF";
+static inline bool parseAirFlags(const char* raw, uint8_t& first, uint8_t& second) {
+  uint8_t b[8];
+  if (parseHexBytes(raw,"622B89",b,sizeof(b))!=7 || readU16(b,4)!=0x2BAF)
+    return false;
+  first=b[3];
+  second=b[6];
+  return true;
+}
 struct RideSample {
   uint8_t selection, front, rear;
   int32_t level;
@@ -254,6 +332,20 @@ struct OptionalGroup {
   }
 };
 
+// Negotiate each pedal/throttle extension only once its ordinary query
+// works. One clean ordinary reply can gate a retry, without an extra poll.
+struct InputGroup {
+  enum State { NeedBase, Probe, Working, Recover, Retry, Disabled } state=NeedBase;
+  bool available() const { return state==Probe || state==Working || state==Retry; }
+  bool disabled() const { return state==Disabled; }
+  void baseAccepted() {
+    if (state==NeedBase) state=Probe;
+    else if (state==Recover) state=Retry;
+  }
+  void accepted() { state=Working; }
+  void rejected() { state=state==Working ? Recover : Disabled; }
+};
+
 enum class MotionGroup { Base, Highway, Clutch };
 
 static inline const char* motionQuery(MotionGroup group) {
@@ -261,15 +353,25 @@ static inline const char* motionQuery(MotionGroup group) {
          group==MotionGroup::Clutch ? CLUTCH_QUERY : FAST_QUERY;
 }
 
-static inline bool parseMotion(const char* raw, MotionSample& sample, MotionGroup group = MotionGroup::Base) {
+// Optional tail on an existing request. Decode only complete, ordered replies.
+static inline bool parseInputs(const uint8_t* tail, DriverInputs& pair) {
+  if (readU16(tail,0)!=0xF449 || readU16(tail,3)!=0xF411) return false;
+  pair={tail[2],tail[5]};
+  return true;
+}
+
+static inline bool parseMotion(const char* raw, MotionSample& sample,
+                               MotionGroup group = MotionGroup::Base, DriverInputs* inputs=nullptr) {
   const bool highway=group==MotionGroup::Highway;
   const bool clutch=group==MotionGroup::Clutch;
-  uint8_t b[24];
-  if (parseHexBytes(raw, "62F40C", b, sizeof(b)) != (highway ? 24U : clutch ? 23U : 20U) ||
+  const size_t base=highway ? 24U : clutch ? 23U : 20U;
+  uint8_t b[30];
+  if (parseHexBytes(raw, "62F40C", b, sizeof(b)) != base+(inputs ? 6U : 0U) ||
       (clutch && readU16(b,20)!=0x46E3) ||
       (highway && readU16(b,20)!=0x2097) ||
       readU16(b,5)!=0x202A || readU16(b,9)!=0xF423 ||
       readU16(b,13)!=0xF40D || readU16(b,16)!=0x204C) return false;
+  if (inputs && !parseInputs(b+base,*inputs)) return false;
   sample = MotionSample{(readU16(b,3)+2)/4, readU16(b,7),
                         (readU16(b,11)+5)/10, b[15], readU16(b,18), highway ? int32_t(readU16(b,22)) : -1,
                         clutch && b[22]<=1 ? int32_t(b[22]) : INT32_MIN};
@@ -285,11 +387,13 @@ static inline int32_t highwayEstimate(const MotionSample& v) {
   return (v.injectionRaw * v.rpm * 22 + 5000) / 10000;
 }
 
-static inline bool parseTemperatures(const char* raw, TemperatureSample& sample) {
-  uint8_t b[19];
-  if (parseHexBytes(raw, "62202F", b, sizeof(b)) != sizeof(b) ||
+static inline bool parseTemperatures(const char* raw, TemperatureSample& sample,
+                                     DriverInputs* inputs=nullptr) {
+  uint8_t b[25];
+  if (parseHexBytes(raw, "62202F", b, sizeof(b)) != (inputs ? 25U : 19U) ||
       readU16(b,5)!=0xF405 || readU16(b,8)!=0xF477 ||
       readU16(b,15)!=0xF442) return false;
+  if (inputs && !parseInputs(b+19,*inputs)) return false;
   // floor(raw/10 - 273.15) matches the existing 202F decoder.
   sample = TemperatureSample{static_cast<int32_t>(std::floor(readU16(b,3)*0.1 - 273.15)),
                              b[7]-40,0,0,(readU16(b,17)+5)/10};

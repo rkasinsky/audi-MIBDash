@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BOARD = ROOT / "firmware/audi_crec_esp32c3"
 MMI = ROOT / "upstream/MIBDash/mmi"
 SIM = MMI / "sim/out/MIBDash_Symulator"
-SCENARIOS = ("normal", "scroll", "partial", "reject", "recover", "repeated", "stress", "slow", "fallback", "disconnect")
+SCENARIOS = ("normal", "airFlags", "airReject", "plainTrace", "airExpired", "scroll", "noInputs", "inputTemp", "inputReject", "inputRetry", "inputLost", "inputPartial", "inputDelay", "latePrompt", "headerRetry", "headerStuck", "noPrompt", "partial", "reject", "recover", "repeated", "stress", "slow", "fallback", "disconnect", "obd", "obdPartial", "obd4g", "cdud", "cdudTrace", "cdudPartial", "cdud4g")
 COLUMNS = "page case seconds polls max_tick late restore reconnect force drops timeouts drive largest".split()
 SIGNALS = "cmd motion oil knock atf diff tcu air level lambda clutch trip".split()
 for signal in SIGNALS:
@@ -59,7 +59,7 @@ def simulate(binary, page, mode, seconds, args, output=None):
           f"reconnect={row['reconnect']} drops={row['drops']} packet_max={row['largest']}", flush=True)
 
 
-def replay(temp, wire):
+def replay(temp, captures):
     # The real parser and renderer use a virtual clock in disposable sources.
     # Do not touch the deployment JAR or read user settings and logs.
     java = []
@@ -78,9 +78,10 @@ def replay(temp, wire):
         shutil.copyfile(SIM / "dane" / data / asset, temp / data / asset)
     subprocess.run(["javac", "-encoding", "UTF-8", "-cp", cp, "-d", temp, *java,
                     ROOT / "tools/soak/Soak.java"], check=True)
-    subprocess.run(["java", "-Xms24m", "-Xmx48m", "-ea", "-Xverify:all",
-                    "-Djava.awt.headless=true", "-Dmibdash.root=" + str(temp),
-                    "-cp", cp, "local.mibdash.Soak", wire], check=True)
+    for mode, wire in captures.items():
+        subprocess.run(["java", "-Xms24m", "-Xmx48m", "-ea", "-Xverify:all",
+                        "-Djava.awt.headless=true", "-Dmibdash.root=" + str(temp),
+                        "-cp", cp, "local.mibdash.Soak", wire, mode], check=True)
 
 
 def main():
@@ -100,12 +101,15 @@ def main():
         binary = compile_polls(temp, args.sanitize)
         for page in range(6):
             simulate(binary, page, "normal", seconds, args)
+        captures = {}
         for mode in SCENARIOS:
-            simulate(binary, 6, mode, seconds, args)
+            if args.mmi and mode.startswith(("obd", "cdud")):
+                captures[mode] = temp / mode
+            simulate(binary, 6, mode, seconds, args, captures.get(mode))
         if args.mmi:
-            wire = temp / "stream"
-            simulate(binary, 6, "soak", seconds, args, wire)
-            replay(temp, wire)
+            captures["soak"] = temp / "stream"
+            simulate(binary, 6, "soak", seconds, args, captures["soak"])
+            replay(temp, captures)
 
 
 if __name__ == "__main__":

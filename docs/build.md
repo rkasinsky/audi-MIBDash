@@ -1,3 +1,5 @@
+> **[CDUD test instructions](../CDUD.md)** · On this test branch the ESP bridge is 1.3.30-cdud1. Keep the existing MMI installation.
+
 [Overview](../README.md) · [Installation](../INSTALL.md) · [Protocol](protocol.md) · [Сборка на русском](build.ru.md)
 
 # Build and test
@@ -9,7 +11,7 @@ Run commands from the root of a clean checkout on macOS or Linux. The ESP bridge
 Flashing the ESP32-C3 does not install software on the MMI. Use one checkout for both components. Start with Git, Bash, JDK 17, a C++17 compiler, Node.js 18+ and Python 3.10+.
 
 ```sh
-git clone --branch main https://github.com/rkasinsky/audi-MIBDash.git
+git clone --branch test/cdud https://github.com/rkasinsky/audi-MIBDash.git
 cd audi-MIBDash
 git rev-parse --short HEAD
 java -version

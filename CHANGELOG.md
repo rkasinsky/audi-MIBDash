@@ -2,6 +2,11 @@
 
 # Changelog
 
+## Test branch · ESP 1.3.30-cdud1
+
+- Add selectable engine profiles, independent CDUD reads and a filtered USB trace. The test branch includes the newer ESP polling, link recovery, suspension and history code. The MMI patch remains at 1.6.4.
+- [Setup and test checklist](CDUD.md). Tested on simulated replies only.
+
 The repository tag follows the MIBDash patch version. The ESP32-C3 firmware is versioned independently.
 
 ## MIBDash 1.6.4-rc.1 / ESP32-C3 1.3.23

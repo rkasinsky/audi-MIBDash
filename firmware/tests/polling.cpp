@@ -29,7 +29,8 @@ struct SerialMock {
     void printf(const char*,...) {}
 } Serial;
 static void printBellows() {}
-static bool traceActive() { return false; }
+static bool tracing=false;
+static bool traceActive() { return tracing; }
 static uint32_t millis() { return clockMs; }
 static bool isBleGenLive(uint32_t gen) { return connected && gen==generation; }
 static void getBleState(bool& ready,uint32_t& gen) {ready=connected;gen=generation;}
@@ -46,7 +47,16 @@ static unsigned pageIndex=0;
 static std::ofstream wire;
 static bool exchangeCmd(const char*,char*,size_t,uint32_t,uint32_t=1200U);
 static void sendToMmi(const char*,size_t,uint32_t);
+static bool takeLatePrompt();
 #include "sched.inc"
+static bool injected=false;
+static unsigned slowHeaders=0;
+static uint32_t delayedMs=0;
+static unsigned restoreStep=0;
+static bool takeLatePrompt() {
+    assert(gDrain.pending);
+    return delayedMs && millis()-gDrain.since>=delayedMs;
+}
 
 static int expectedRx(const string& cmd) {
     if(cmd=="222104" || cmd=="220301" || cmd=="22210E" || cmd=="221035" || cmd=="22103B"
@@ -80,6 +90,14 @@ static string answer(const string& c) {
     if (c=="010C") return "410C2000";
     if (c=="010D") return "410D64";
     if (c=="0105") return "410582";
+    if (c=="010F") return "410F55";
+    if (c=="010B") return "410BA0";
+    if (c=="221169") return "6211690BB8";
+    if (c=="22113D") return "62113D04B0";
+    if (c=="2211BE") return scenario=="cdudPartial" ? "NO DATA" : "6211BE0E2F";
+    if (c=="22111A") return scenario=="cdudPartial" ? "62111AFF9C" : "62111A0320";
+    if (c=="015C") return scenario=="obdPartial" ? "NO DATA" : "415C86";
+    if (c=="015E") return scenario=="obdPartial" ? "7F0112" : "415E00A0";
     if (c=="0123") return "41230384";
     if (c=="0142") return "414236B0";
     if (c=="0113") return "411333";
@@ -118,6 +136,10 @@ static string answer(const string& c) {
         return "622BAE9C2B84402B94022B8EB92B90BB";
     }
     if (c==crec::BELLOWS_QUERY) return "622BB0452BB1452BB23E2BB33E";
+    if (c==crec::AIR_FLAGS_QUERY) {
+        assert(gTraceAir && traceActive() && gAirFlagsSupported);
+        return scenario=="airReject" ? "7F2231" : "622B89012BAF00";
+    }
     if (c=="222104") return "62210482";
     if (c=="220301") return "6203017E";
     if (c=="22210E") return "62210E06";
@@ -131,13 +153,55 @@ static string answer(const string& c) {
 }
 static bool exchangeCmd(const char* command,char* dest,size_t size,uint32_t gen,uint32_t cap) {
     assert(isBleGenLive(gen));
+    if (gDrain.pending) return false;
     ++polls;
     string c(command);
     c.erase(std::remove(c.begin(),c.end(),' '),c.end());
+    // Replay the 17:38 loss on return from 7E1. The late response must
+    // never be consumed as OK for the first command of the recovery turn.
+    if (!injected && (scenario=="latePrompt" || scenario=="noPrompt")
+            && c=="ATSH7E0" && tx=="7E1") {
+        injected=true;
+        gDrain.timeout(gen,clockMs);
+        delayedMs=scenario=="noPrompt"?0:cap+350U;
+        clockMs+=cap;
+        ++rejected;
+        return false;
+    }
+    if ((scenario=="headerRetry" || scenario=="headerStuck") &&
+            c=="ATSH7E0" && tx=="7E1" && slowHeaders<(scenario=="headerRetry"?2U:3U)) {
+        assert(gLatePrompts==slowHeaders);
+        ++slowHeaders;
+        delayedMs=cap+300U;
+        gDrain.timeout(gen,clockMs);
+        clockMs+=cap;
+        return false;
+    }
+    if (injected && scenario=="latePrompt" && restoreStep<3) {
+        const char* restore[]={"ATFCSM0","ATSH7E0","ATCRA7E8"};
+        assert(gLatePrompts==1 && c==restore[restoreStep]);
+        ++restoreStep;
+    }
+    const bool inputs=c.size()>=8 && c.compare(c.size()-8,8,"F449F411")==0;
+    if (inputs) {
+        counts[c]++;
+        c.resize(c.size()-8);
+        assert(c==crec::FAST_QUERY || c==crec::CLUTCH_QUERY ||
+               c==crec::HIGHWAY_QUERY || c==crec::TEMP_QUERY);
+    }
     counts[c]++;
     const bool at=c.rfind("AT",0)==0;
     if (!at) {
         int idx=expectedRx(c);
+        if (gVehicle->engine.reader==crec::Reader::Individual) {
+            if (idx==0) {
+                const bool common=c=="010C" || c=="010D" || c=="0105" || c=="0142";
+                if (scenario.rfind("cdud",0)==0) {
+                    assert(common || c=="22111A" || c=="2211BE" || c=="010F" ||
+                           (tracing && (c=="221169" || c=="010B" || c=="0133" || c=="22113D")));
+                } else assert(common || c=="015C" || c=="015E");
+            } else assert(scenario=="obd4g" || scenario=="cdud4g");
+        }
         static const char* const targets[]={"7E0","7E1","71D","755"};
         static const char* const replies[]={"7E8","7E9","787","7BF"};
         assert(tx==targets[idx] && rx==replies[idx]);
@@ -152,15 +216,35 @@ static bool exchangeCmd(const char* command,char* dest,size_t size,uint32_t gen,
     if (c=="222B032B04" || c=="22210E1035103B")t=groupedMs-50+rng()%101;
     if (scenario=="stress" && rng()%100<4)t=2100;
     if (scenario=="slow")t=t*5/4;
+    if (inputs && scenario=="inputDelay")t+=50U;
     if ((scenario=="disconnect" && rng()%1000<3) || (scenario=="soak" && rng()%1000<2)) {
         connected=false; ++drops; clockMs+=std::min(100U,cap); return false;
     }
     clockMs+=std::min(cap,t);
-    if (t>cap) { ++rejected; return false; }
+    if (t>cap) {
+        ++rejected;
+        // This case models a slow adapter, which actually delivers its
+        // prompt after t. The separate noPrompt case never delivers one.
+        gDrain.timeout(gen,clockMs-cap);
+        delayedMs=t;
+        return false;
+    }
     if (c.rfind("ATSH",0)==0) tx=c.substr(4);
     if (c.rfind("ATCRA",0)==0) rx=c.substr(5);
     if (c.rfind("ATFCSM",0)==0)flowControl=c.back()=='1';
     string result=at?"OK":answer(c);
+    if (c==crec::HIGHWAY_QUERY && (scenario=="inputRetry" || scenario=="inputLost")) {
+        const unsigned n=counts[c];
+        if(n==1 || n==5) assert(!inputs);
+        else if(n<=6) assert(inputs);
+        if (n==4 || (n==6 && scenario=="inputLost")) result="NO DATA";
+    }
+    if (inputs) {
+        if (scenario=="inputReject" || (scenario=="inputTemp" && c!=crec::TEMP_QUERY))
+            result="7F2231";
+        else if (scenario=="inputPartial") result+="F44926F411";
+        else if (result.rfind("62",0)==0) result+="F44926F41120";
+    }
     assert(result.size()<size);
     std::strcpy(dest,result.c_str());
     return true;
@@ -186,6 +270,7 @@ struct Stat {
 static std::map<string,Stat> data;
 static void sendToMmi(const char* raw,size_t n,uint32_t now) {
     assert(n<511 && n && n==std::strlen(raw));
+    assert(!std::strstr(raw,"pedal") && !std::strstr(raw,"throttle") && !std::strstr(raw,"inputs"));
     if(wire.is_open()) wire<<uint32_t(now-baseMs)<<" "<<pageIndex<<" "<<raw<<"\n";
     largest=std::max(largest,unsigned(n));
     std::istringstream fields(string(raw,n));string tok;
@@ -224,7 +309,17 @@ int main(int argc,char** argv){
         wire.open(path);
         assert(wire);
     }
+#ifndef CREC_DISABLE_HISTORY
+    // Exercise the underlying motion groups separately from optional input rejection.
+    if (scenario=="noInputs" || scenario=="recover" || scenario=="repeated") gLogQueue=false;
+#endif
+    if (scenario=="obd" || scenario=="obdPartial") gVehicle=crec::vehicleById("obd");
+    if (scenario.rfind("cdud",0)==0)
+        gVehicle=crec::vehicleById(scenario=="cdud4g" ? "cdud4g" : "cdud");
+    if (scenario=="obd4g") gVehicle=crec::vehicleById("obd4g");
     resetPollTimers();gBridge.begin(2000000032111LL,300000001,"test-esp32c3","esp32c3-fixture");
+    gTraceAir=scenario=="airFlags" || scenario=="airReject" || scenario=="airExpired";
+    tracing=(gTraceAir && scenario!="airExpired") || scenario=="plainTrace" || scenario=="cdudTrace";
     uint32_t start=millis();
     while(millis()-start<duration) {
         if(!connected) {
@@ -255,6 +350,37 @@ int main(int argc,char** argv){
         clockMs+=gFallback?25:5;
     }
     assert(!late && data["rpm"].calls>0 && data["CMD1"].calls>0);
+    if (gVehicle->engine.reader==crec::Reader::Individual) {
+        assert(!forced && !gFallback && data["spd"].calls && data["TRIP1"].calls);
+        assert(data["cool"].calls && data["volt"].calls);
+        assert(!data["rail"].calls && !data["knk"].calls && !data["clutch"].calls);
+        if (scenario.rfind("cdud",0)==0) {
+            assert(data["iat"].calls && !data["iat2"].calls && !data["lam"].calls);
+            assert(!data["bst"].calls && !data["bstc"].calls);
+            for (const auto* cmd:{"221169","010B","0133","22113D"})
+                assert((counts[cmd]>0)==(scenario=="cdudTrace"));
+        }
+        if (scenario=="cdudPartial") {
+            assert(!data["oil"].calls && !data["fuel"].calls);
+            for (const auto* cmd:{"22111A","2211BE"})
+                assert(counts[cmd] && counts[cmd]<=duration/30000+1);
+        } else if (scenario=="obdPartial") {
+            assert(!data["oil"].calls && !data["fuel"].calls);
+            assert(counts["015C"] && counts["015C"]<=duration/30000+1);
+            assert(counts["015E"] && counts["015E"]<=duration/30000+1);
+        } else assert(data["oil"].calls && data["fuel"].calls);
+        if (scenario=="obd4g" || scenario=="cdud4g") {
+            assert(data["gbx"].calls && data["diff"].calls && data["airp"].calls);
+        } else {
+            assert(!data["gbx"].calls && !data["diff"].calls && !data["airp"].calls);
+            assert(!data["spd"].invalid && !data["rpm"].invalid);
+        }
+    }
+    if (scenario=="airFlags") assert(counts[crec::AIR_FLAGS_QUERY]>1);
+    else if (scenario=="airReject") {
+        assert(counts[crec::AIR_FLAGS_QUERY]==1 && !gAirFlagsSupported);
+        assert(counts[crec::AIR_QUERY]>1 && data["lvl"].calls>1);
+    } else assert(counts[crec::AIR_FLAGS_QUERY]==0);
     if(scenario=="normal" || scenario=="partial" || scenario=="reject") {
         assert(!forced && data["gbx"].calls && data["diff"].calls);
         if(scenario=="partial" || scenario=="reject") {
@@ -274,8 +400,41 @@ int main(int argc,char** argv){
         else assert(counts[crec::AIR_QUERY]==5);
         assert(data["clutch"].invalid && data["clutch"].calls>=3);
     }
-    if(scenario=="reject") assert(counts[crec::AIR_QUERY]==1 && counts[crec::HIGHWAY_QUERY]==1 && counts[crec::CLUTCH_QUERY]==1);
+    if(scenario=="reject") {
+        assert(counts[crec::AIR_QUERY]==1);
+        for(const auto* query : {crec::HIGHWAY_QUERY,crec::CLUTCH_QUERY}) {
+            const auto extended=counts[string(query)+"F449F411"];
+            assert(extended<=1 && counts[query]==1+extended);
+        }
+    }
+    if (scenario=="latePrompt")
+        assert(injected && restoreStep==3 && gLatePrompts==1 && !forced && !reconnects);
+    if (scenario=="headerRetry")
+        assert(slowHeaders==2 && gLatePrompts==2 && !forced && !reconnects);
+    if (scenario=="headerStuck")
+        assert(slowHeaders==3 && forced==1 && reconnects==1);
+    if (scenario=="noPrompt")
+        assert(injected && gMissingPrompts==1 && forced==1 && reconnects==1);
     if(scenario=="soak")assert(drops && reconnects);
+#ifndef CREC_DISABLE_HISTORY
+    if (scenario=="normal" || scenario=="noInputs" || scenario.rfind("input",0)==0) {
+        const unsigned temp=counts[string(crec::TEMP_QUERY)+"F449F411"];
+        const unsigned fast=counts[string(crec::FAST_QUERY)+"F449F411"]+
+            counts[string(crec::CLUTCH_QUERY)+"F449F411"]+counts[string(crec::HIGHWAY_QUERY)+"F449F411"];
+        assert(!forced && !gFallback && data["oil"].calls && data["rpm"].calls);
+        if (scenario=="noInputs") assert(!fast && !temp && !gInputsValid);
+        else if (scenario=="inputReject" || scenario=="inputPartial")
+            assert(fast==3 && temp==1 && !gInputsValid && data["clutch"].calls);
+        else {
+            assert(gInputsValid && gInputs.pedal==38 && gInputs.throttle==32);
+            if (scenario=="inputLost") {
+                assert(counts[string(crec::HIGHWAY_QUERY)+"F449F411"]==4);
+                assert(temp>5 && data["clutch"].calls && gHighwayGroup.state==crec::OptionalGroup::Working);
+            } else if (scenario=="inputTemp") assert(fast==3 && temp>5 && data["clutch"].calls);
+            else assert(fast>5 && !temp);
+        }
+    }
+#endif
     std::cout<<page<<","<<scenario<<","<<duration/1000<<","<<polls<<","<<maxTick
              <<","<<late<<","<<restores<<","<<reconnects<<","<<forced
              <<","<<drops<<","<<rejected<<","<<driveReports<<","<<largest;

@@ -1,3 +1,5 @@
+> **[3.0 TDI CDUD · тестовая прошивка ESP](../CDUD.md)**. Для проверки открой эту инструкцию. Ниже описана исходная конфигурация CREC.
+
 <div align="center">
 
 <picture>
@@ -8,7 +10,7 @@
 
 **Телеметрия на штатной приборке Audi A6 / A7 C7.5**
 
-<a href="../CHANGELOG.md"><img src="art/mmi.svg" alt="MMI patch 1.6.4"></a> <a href="../firmware/audi_crec_esp32c3/"><img src="art/esp.svg" alt="ESP32 firmware 1.3.23"></a> <a href="../LICENSE.md"><img src="art/terms.svg" alt="Separate component licenses"></a>
+<a href="../CHANGELOG.md"><img src="art/mmi.svg" alt="MMI patch 1.6.4"></a> <a href="../firmware/audi_crec_esp32c3/"><img src="art/esp.svg" alt="ESP32 firmware 1.3.30-cdud1"></a> <a href="../LICENSE.md"><img src="art/terms.svg" alt="Separate component licenses"></a>
 
 [English](../README.md) · [Установка](install.ru.md) · [Сборка из исходников](build.ru.md) · [Совместимость](compatibility.md) · [Протокол](protocol.md) · [Другие проекты](related-projects.md)
 
@@ -22,7 +24,7 @@
 
 ## Где взять приложение для MMI
 
-**[Первая установка, обновление и откат](install.ru.md)** · [Сборка MIBDash 1.6.4 и ESP32-C3 1.3.23](build.ru.md)
+**[Первая установка, обновление и откат](install.ru.md)** · [Сборка MIBDash 1.6.4 и ESP32-C3 1.3.30-cdud1](build.ru.md)
 
 **Кандидат на выпуск 1.6.4-rc.1.** На P3634 после трёх запусков без подтверждения защита отключила MIBDash. При подключении CarPlay на вкладке NAV также может появиться компас. Причину ещё проверяем. Если приборка перестала показывать данные, на парковке сохрани Status и логи в GEM до перезагрузки.
 

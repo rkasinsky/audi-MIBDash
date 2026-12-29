@@ -20,6 +20,13 @@ static constexpr int64_t WIRE_SID_BASE = 2000000000000LL;
 static constexpr uint32_t SPEED_INTEGR_MAX_GAP_MS = 5000U;
 static constexpr uint32_t FUEL_STALE_MS = 8000U;
 
+// History and USB diagnostics only. Both sensors share one ECU response.
+struct DriverInputs {
+  uint8_t pedal, throttle;
+  static constexpr uint32_t TTL_MS = 3000U;
+  static unsigned tenthsPct(uint8_t raw) { return (unsigned(raw)*1000U+127U)/255U; }
+};
+
 enum SignalIdx : uint8_t {
   SIG_OIL = 0,
   SIG_COOL,

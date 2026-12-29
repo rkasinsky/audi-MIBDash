@@ -535,7 +535,42 @@ static void testLevelGroup() {
   assert(values[0]==69 && values[1]==69 && values[2]==62 && values[3]==62);
   assert(!parseBellows("622BB0452BB1452BB23E2BB3FF",values));
   assert(!parseBellows("622BB0452BB1452BB23E",values));
+  uint8_t flag89=0, flagAF=0;
+  assert(parseAirFlags("62 2B 89 01 2B AF 00",flag89,flagAF));
+  assert(flag89==1 && flagAF==0);
+  assert(parseAirFlags("622B89002BAF01",flag89,flagAF));
+  assert(flag89==0 && flagAF==1);
+  assert(!parseAirFlags("622B89012BAE00",flag89,flagAF));
+  assert(!parseAirFlags("622B89012BAF",flag89,flagAF));
+  assert(!parseAirFlags("622B89012BAF0001",flag89,flagAF));
+  assert(!parseAirFlags("7F2231",flag89,flagAF));
+  assert(flag89==0 && flagAF==1);
   RideFilter filter{};
+  // Road trace: two clear Normal pairs before pulling away.
+  assert(filter.observe(2,183,185,0,55868)==2);
+  assert(filter.observe(2,183,185,0,75618)==2);
+  assert(filter.observe(2,192,183,2,94719)==2);
+  assert(filter.observe(2,180,182,12,114568)==2);
+  assert(filter.observe(2,186,184,27,126768)==2);
+  assert(filter.observe(2,185,186,27,138000)==2);
+  assert(filter.observe(2,183,177,17,150000)==2);
+  assert(filter.observe(2,181,182,56,162000)==2);
+  assert(filter.observe(2,180,181,53,183000)==2);
+  assert(filter.observe(2,180,181,53,183001)==INT32_MIN);
+  auto clearsNormal = [](uint8_t selection, uint8_t front, uint8_t rear, int speed, uint32_t ms) {
+    RideFilter f{};
+    assert(f.observe(2,183,185,0,100)==2);
+    assert(f.observe(2,184,184,9,12000)==2);
+    assert(f.observe(selection,front,rear,speed,ms)==INT32_MIN);
+    assert(f.observe(2,180,181,12,ms+1000)==INT32_MIN);
+  };
+  clearsNormal(2,180,181,-1,24000);
+  clearsNormal(2,179,180,55,24000);
+  clearsNormal(1,183,185,9,24000);
+  clearsNormal(2,186,177,9,24000);
+  clearsNormal(2,180,181,9,42001);
+  clearsNormal(2,255,183,9,24000);
+  filter={};
   assert(filter.observe(2,187,192,0,100)==INT32_MIN);
   assert(filter.observe(2,187,192,0,12100)==2);
   assert(filter.observe(2,184,181,33,24100)==2);
@@ -548,6 +583,45 @@ static void testLevelGroup() {
   assert(filter.observe(2,184,181,10,108100)==INT32_MIN);
   assert(filter.observe(2,184,181,10,140100)==INT32_MIN);
   filter={};
+  // 15:34, stopped and stable with a slight front/rear offset.
+  assert(filter.observe(2,179,186,0,100)==INT32_MIN);
+  assert(filter.observe(2,179,186,0,13100)==2);
+  assert(filter.observe(2,181,181,0,26100)==2);
+  assert(filter.observe(2,181,181,0,39100)==INT32_MIN);
+  assert(filter.observe(2,183,184,8,52100)==2);
+  assert(filter.observe(2,180,182,8,65100)==2);
+  assert(filter.observe(2,181,182,8,78100)==INT32_MIN);
+  assert(filter.observe(2,185,184,8,91100)==2);
+  assert(filter.observe(2,193,178,8,104100)==INT32_MIN);
+  assert(filter.observe(2,171,181,21,117100)==INT32_MIN);
+  assert(filter.observe(2,185,184,8,130100)==2);
+  assert(filter.observe(2,181,181,-1,143100)==INT32_MIN);
+  assert(filter.observe(2,185,184,8,156100)==2);
+  assert(filter.observe(2,181,181,0,190100)==INT32_MIN);
+  assert(filter.observe(1,179,178,10,200100)==1);
+  assert(filter.observe(2,181,182,10,213100)==INT32_MIN);
+  filter={};
+  // Evening USB replay. Unconfirmed, stationary or diverging signals
+  // must not become a level just because the selection is known.
+  assert(filter.observe(1,172,179,78,1000)==INT32_MIN);
+  assert(filter.observe(1,172,179,78,13000)==1);
+  assert(filter.observe(1,171,175,45,25000)==1);
+  assert(filter.observe(1,185,168,109,37000)==INT32_MIN);
+  assert(filter.observe(1,172,175,111,50000)==1);
+  assert(filter.observe(1,170,177,46,63000)==1);
+  assert(filter.observe(1,173,174,0,75000)==INT32_MIN);
+  assert(filter.observe(1,173,174,-1,87000)==INT32_MIN);
+  assert(filter.observe(1,169,177,35,98000)==INT32_MIN);
+  assert(filter.observe(1,170,179,35,110000)==INT32_MIN);
+  assert(filter.observe(1,172,179,35,150000)==INT32_MIN);
+  assert(filter.observe(2,185,177,43,161000)==INT32_MIN);
+  assert(filter.observe(2,182,183,48,173000)==2);
+  assert(filter.observe(2,185,177,43,185000)==2);
+  assert(filter.observe(2,185,177,43,197000)==INT32_MIN);
+  assert(filter.observe(2,182,183,48,209000)==2);
+  assert(filter.observe(2,185,177,0,221000)==INT32_MIN);
+  assert(filter.observe(3,182,181,45,233000)==INT32_MIN);
+  filter={};
   b.updateSpeed(0,150000);
   assert(publishAirGroup(b,"622BAE822B844E2B94022B8EBB2B90C0",150100,&r,&filter));
   assert(r.level==INT32_MIN);
@@ -556,6 +630,48 @@ static void testLevelGroup() {
   assert(r.level==2 && b.buildCmd1(162100,packet,sizeof(packet)));
   assert(std::strstr(packet," lvl=2") && std::strstr(packet," lvlmax=5"));
   std::puts("testLevelGroup: OK");
+}
+
+static void testDriverInputs() {
+  InputGroup query;
+  assert(!query.available() && !query.disabled());
+  query.baseAccepted();
+  assert(query.available());
+  query.accepted();
+  query.rejected();
+  assert(!query.available() && !query.disabled());
+  query.baseAccepted();
+  assert(query.available());
+  query.accepted();
+  query.rejected();
+  query.baseAccepted();
+  query.rejected();
+  assert(query.disabled());
+  query.baseAccepted();
+  assert(!query.available());
+  query={};
+  query.baseAccepted();
+  query.rejected();
+  assert(query.disabled());
+  const char* base="62F40C2000202A0384F4230384F40D64204C0320";
+  MotionSample m{};
+  DriverInputs inputs{};
+  assert(!parseMotion(base,m,MotionGroup::Base,&inputs));
+  assert(parseMotion("62F40C2000202A0384F4230384F40D64204C0320F44926F41120",m,MotionGroup::Base,&inputs));
+  assert(m.speed==100 && inputs.pedal==38 && inputs.throttle==32);
+  assert(DriverInputs::tenthsPct(inputs.pedal)==149 && DriverInputs::tenthsPct(inputs.throttle)==125);
+  assert(DriverInputs::tenthsPct(0)==0 && DriverInputs::tenthsPct(255)==1000);
+  assert(parseMotion("62F40C2000202A0384F4230384F40D64204C032046E301F44900F411FF",m,MotionGroup::Clutch,&inputs));
+  assert(inputs.pedal==0 && inputs.throttle==255 && m.clutch==1);
+  assert(parseMotion("01E\r0:62F40C200020\r1:2A0384F4230384\r2:F40D64204C0320\r3:20970012F44937\r4:F41127",m,MotionGroup::Highway,&inputs));
+  assert(m.injectionRaw==18 && inputs.pedal==55 && inputs.throttle==39);
+  assert(!parseMotion("62F40C2000202A0384F4230384F40D64204C0320F41126F44920",m,MotionGroup::Base,&inputs));
+  assert(!parseMotion("62F40C2000202A0384F4230384F40D64204C0320F44926F411",m,MotionGroup::Base,&inputs));
+  assert(!parseMotion("7F2231",m,MotionGroup::Clutch,&inputs));
+  TemperatureSample t{};
+  assert(parseTemperatures("62202F0E4DF40582F4770547004800F44236B0F44926F41120",t,&inputs));
+  assert(inputs.pedal==38 && inputs.throttle==32 && t.coolant==90);
+  assert(!parseTemperatures("62202F0E4DF40582F4770547004800F44236B0F44926F41220",t,&inputs));
 }
 
 static void testHighwayFuelEstimate() {
@@ -927,6 +1043,37 @@ static void testBeforeVisit() {
   std::puts("testBeforeVisit: OK");
 }
 
+static void testLinkRecovery() {
+  PromptDrain drain;
+  assert(drain.poll(3,10,false)==PromptDrain::Ready);
+  drain.timeout(3,UINT32_MAX-199);
+  assert(drain.poll(3,2049,false)==PromptDrain::Waiting);
+  assert(drain.poll(3,2049,true)==PromptDrain::Drained && !drain.pending);
+  drain.timeout(3,800);
+  assert(drain.poll(3,3050,false)==PromptDrain::Restart && drain.pending);
+  drain.timeout(3,900);
+  assert(drain.poll(4,901,true)==PromptDrain::Restart);
+  drain={};
+  assert(drain.poll(4,912,false)==PromptDrain::Ready);
+  BleRetry retry;
+  uint32_t now=UINT32_MAX-500;
+  for (uint32_t interval : {3500U,7500U,15000U,30000U,60000U,60000U}) {
+    assert(retry.begin(now,false));
+    assert(retry.interval(false)==interval);
+    assert(!retry.begin(now+interval-1,false));
+    now+=interval;
+  }
+  assert(retry.begin(now,false));
+  assert(!retry.begin(now+3400,true));
+  assert(retry.begin(now+3500,true));
+  assert(retry.interval(false)==3500U);
+  for(int n=0;n<6;n++) assert(retry.begin(now+=10000U,true));
+  assert(retry.begin(now+3500,false) && retry.begin(now+7000,false));
+  retry.engineReply();
+  assert(retry.interval(false)==3500U);
+  std::puts("Link recovery OK: late, missing and stale prompts, idle backoff, wake and rollover");
+}
+
 static void testHeaderRestore() {
   for (int scenario=0; scenario<5; ++scenario) {
     HeaderRestore restore;
@@ -976,6 +1123,7 @@ static void testVisibleDeadlines() {
 }
 
 int main() {
+  testLinkRecovery();
   testHeaderRestore();
   testVisibleDeadlines();
   testBeforeVisit();
@@ -988,6 +1136,7 @@ int main() {
   testTcuModuleTemperature();
   testCylinderFrames();
   testLambda();
+  testDriverInputs();
   testHighwayFuelEstimate();
   testLevelGroup();
   testDifferentialGroup();

@@ -63,6 +63,8 @@ struct LogSample {
   uint32_t ms;
   uint8_t page;
   uint8_t flags;
+  DriverInputs inputs;
+  uint16_t inputAgePlusOne;  // zero means unavailable, including after disconnect
   uint16_t drive;  // bit 12 distinguishes a valid 000 from missing
   int16_t values[LOG_COLUMNS];
   uint16_t ages[LOG_COLUMNS];  // UINT16_MAX means unavailable, including stale data
@@ -108,7 +110,8 @@ class History {
  public:
   static constexpr size_t Capacity = LOG_ROWS + LOG_SEND_MS / 1000U + 3;
   static constexpr size_t LineBytes = 156;
-  static_assert(21 + 13 * LOG_COLUMNS + 4 < LineBytes, "log record must fit");
+  // 17 prefix, ten signed values with four- or five-digit ages, drive and pair.
+  static_assert(17 + 12 * LOG_COLUMNS + 4 + 4 + 10 < LineBytes, "log record must fit");
   static_assert(LOG_ROWS * (LineBytes - 1) + 2 * LineBytes <= 65536, "EspLog.java limit");
 
   void append(const LogSample& s) {
@@ -138,26 +141,33 @@ class History {
     if (r.header) {
       r.header = false;
       n = std::snprintf(out, cap,
-          "[CREC3] rows=%u [ms,page,flags] value@age_ms spd,rpm,gbx,tcu,oil,cool,fuel,knk,bstc,rail,drive\n",
+          "[CREC4] rows=%u [ms,page,flags] value@age_ms spd,rpm,gbx,tcu,oil,cool,fuel,knk,bstc,rail,drive,inputs\n",
           unsigned(r.total));
     } else if (r.remaining) {
       const auto& s = rows_[r.index];
+      if (s.page>5 || s.flags>7) return 0;
       n = std::snprintf(out, cap, "[%lu,%u,%u] ", static_cast<unsigned long>(s.ms),
                         unsigned(s.page), unsigned(s.flags));
       if (n <= 0 || size_t(n) >= cap) return 0;
       for (size_t i = 0; i < LOG_COLUMNS; ++i) {
         const char sep = ',';
-        int len = s.ages[i] == UINT16_MAX
+        int len = s.ages[i] > SIGNAL_SPECS[LOG_FIELDS[i]].stale_ms
             ? std::snprintf(out+n, cap-n, "-%c", sep)
             : std::snprintf(out+n, cap-n, "%d@%u%c", int(s.values[i]), unsigned(s.ages[i]), sep);
         if (len <= 0 || size_t(len) >= cap-n) return 0;
         n += len;
       }
       const int suffix = (s.drive & 0x1000U)
-          ? std::snprintf(out+n,cap-n,"%03X\n",unsigned(s.drive & 0xFFFU))
-          : std::snprintf(out+n,cap-n,"-\n");
+          ? std::snprintf(out+n,cap-n,"%03X,",unsigned(s.drive & 0xFFFU))
+          : std::snprintf(out+n,cap-n,"-,");
       if (suffix <= 0 || size_t(suffix) >= cap-n) return 0;
       n += suffix;
+      const int pair = s.inputAgePlusOne && s.inputAgePlusOne<=DriverInputs::TTL_MS+1U
+          ? std::snprintf(out+n,cap-n,"%02X%02X@%u\n",unsigned(s.inputs.pedal),
+                          unsigned(s.inputs.throttle),unsigned(s.inputAgePlusOne-1))
+          : std::snprintf(out+n,cap-n,"-\n");
+      if (pair<=0 || size_t(pair)>=cap-n) return 0;
+      n+=pair;
       r.index = (r.index + 1) % Capacity;
       --r.remaining;
     } else {
@@ -173,5 +183,5 @@ class History {
   size_t next_ = 0;
   size_t used_ = 0;
 };
-static_assert(sizeof(History) <= 21 * 1024, "keep ring memory bounded");
+static_assert(sizeof(History) <= 22 * 1024, "keep ring memory bounded");
 }  // namespace crec
